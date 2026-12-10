@@ -1,4 +1,4 @@
 name: Actualizar datos
 on: {schedule: [{cron: "0 15 * * *"}], workflow_dispatch: {}, push: {branches: [main]}}
 permissions: {contents: read, pages: write, id-token: write}
-jobs: {publicar: {runs-on: ubuntu-latest, environment: {name: github-pages}, steps: [{uses: actions/checkout@v4}, {uses: actions/setup-python@v5, with: {python-version: "3.12"}}, {run: pip install pandas pyarrow}, {run: "mkdir -p sitio && cp index.html sitio/ && python actualizar.py"}, {uses: actions/upload-pages-artifact@v3, with: {path: sitio}}, {uses: actions/deploy-pages@v4}]}}
+jobs: {publicar: {runs-on: ubuntu-latest, environment: {name: github-pages}, steps: [{uses: actions/checkout@v4}, {uses: actions/setup-python@v5, with: {python-version: "3.12"}}, {run: pip install pandas pyarrow}, {run: "mkdir -p sitio && cp index.html sitio/ && python actualizar.py && cp equipos*.html sitio/equipos.html && python equipos*.py"}, {uses: actions/upload-pages-artifact@v3, with: {path: sitio}}, {uses: actions/deploy-pages@v4}]}}
