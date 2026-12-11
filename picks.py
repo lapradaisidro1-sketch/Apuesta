@@ -1,627 +1,539 @@
-"""Va al final: crea sitio/picks.html, agrega el análisis relatado, simulación 10k y estética PropAnalytix."""
-import json, math, html, os, sys, unicodedata, urllib.request, datetime as dt
+import urllib.request, json, os, math
+from datetime import datetime, timedelta, timezone
 
-sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 try:
-    from motor_simulacion import ejecutar_simulacion_proplab
-except ImportError:
-    ejecutar_simulacion_proplab = None
+    from motor_simulacion import MotorSimulacion
+except Exception:
+    MotorSimulacion = None
 
-API = "https://site.api.espn.com/apis/site/v2/sports/{}"
-FUT = {"Liga MX": "soccer/mex.1", "Premier": "soccer/eng.1", "LaLiga": "soccer/esp.1"}
-USA = {"NBA": ("basketball/nba", 2.5, 12), "NFL": ("football/nfl", 1.8, 13.5), "NHL": ("hockey/nhl", .2, 0)}
-HOY = dt.datetime.now(dt.timezone(dt.timedelta(hours=-7))).strftime("%d/%m")  # Sonora
-e = lambda x: html.escape(str(x))
-media = lambda a: sum(a) / len(a) if a else 0
+try:
+    from futbol_forebet import actualizar_y_analizar_top10_futbol
+except Exception:
+    actualizar_y_analizar_top10_futbol = None
 
+API = "f8d049f1b902fdccae3658a5be2e0fe4"
+BASE = "https://api.the-odds-api.com/v4/sports"
+MST = timezone(timedelta(hours=-7))
+HOY = datetime.now(MST).strftime("%d/%m")
 
-def bajar(url):
-    req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0"})
-    with urllib.request.urlopen(req, timeout=40) as r:
-        return json.load(r)
+CLAVES = {
+    "NBA": "basketball_nba",
+    "NHL": "icehockey_nhl",
+    "MLB": "baseball_mlb",
+    "NFL": "americanfootball_nfl",
+    "Liga MX": "soccer_mexico_ligamx",
+    "Premier": "soccer_epl",
+    "Premier League": "soccer_epl",
+    "LaLiga": "soccer_spain_la_liga",
+    "Serie A": "soccer_italy_serie_a",
+    "Bundesliga": "soccer_germany_bundesliga",
+    "Ligue 1": "soccer_france_ligue_one",
+    "Champions League": "soccer_uefa_champs_league",
+    "Eredivisie": "soccer_netherlands_eredivisie",
+    "Primeira Liga": "soccer_portugal_primeira_liga",
+    "Brasileirão": "soccer_brazil_campeonato",
+}
 
-
-def pois(mu, n=25):
-    p = [math.exp(-mu)]
-    for k in range(1, n):
-        p.append(p[-1] * mu / k)
-    return p
-
-
-def mas(mu, linea):
-    return 1 - sum(pois(mu)[:int(linea) + 1])
-
-
-def modelo(liga, h, a):
-    """h y a: partidos previos (recientes primero). Devuelve esperados y probabilidades."""
-    h, a = h[:15], a[:15]
-    x = (media([j["f"] for j in h]) + media([j["a"] for j in a])) / 2
-    y = (media([j["f"] for j in a]) + media([j["a"] for j in h])) / 2
-    if liga in USA and USA[liga][2]:
-        _, loc, sd = USA[liga]
-        x, y = x + loc / 2, y - loc / 2
-        pl = .5 + .5 * math.erf((x - y) / (sd * math.sqrt(2)))
-        return x, y, pl, 0, 1 - pl
-    if liga in FUT:
-        x, y = x * 1.1, y * .9
-    else:
-        x, y = x + .1, y - .1
-    px, py = pois(max(x, .05)), pois(max(y, .05))
-    g = sum(px[i] * py[k] for i in range(25) for k in range(i))
-    em = sum(px[i] * py[i] for i in range(25))
-    p = 1 - g - em
-    if liga == "NHL":
-        g, p, em = g + em / 2, p + em / 2, 0
-    return x, y, g, em, p
+US = {"NBA", "NHL", "MLB", "NFL"}
+FUT = {
+    "Liga MX": "soccer/mex.1",
+    "Premier": "soccer/eng.1",
+    "Premier League": "soccer/eng.1",
+    "LaLiga": "soccer/esp.1",
+    "Serie A": "soccer/ita.1",
+    "Bundesliga": "soccer/ger.1",
+    "Ligue 1": "soccer/fra.1",
+    "Champions League": "soccer/uefa.champions",
+    "Eredivisie": "soccer/ned.1",
+    "Primeira Liga": "soccer/por.1",
+    "Brasileirão": "soccer/bra.1",
+}
 
 
-def historial(liga, equipos):
-    """Prueba el modelo en partidos pasados usando solo datos anteriores a cada uno."""
-    ok = n = 0
-    for abbr, t in equipos.items():
-        for i, j in enumerate(t["log"][:12]):
-            if not j["home"] or j["opp"] not in equipos:
-                continue
-            h = t["log"][i + 1:]
-            a = [k for k in equipos[j["opp"]]["log"] if k["d"] < j["d"]]
-            if len(h) < 5 or len(a) < 5:
-                continue
-            _, _, g, em, p = modelo(liga, h, a)
-            pred = max((g, 1), (em, 0), (p, -1))[1]
-            ok += pred == (j["f"] > j["a"]) - (j["f"] < j["a"])
-            n += 1
-    return f"Prueba en {n} partidos pasados: acertó el ganador en {ok / n:.0%}." if n else "Sin historial suficiente."
-
-
-def lesiones(ruta):
+def pedir(u):
     try:
-        d = bajar(API.format(ruta) + "/injuries")
-        return {t["displayName"]: [(i["athlete"]["displayName"], i.get("status", "")) for i in t["injuries"]]
-                for t in d["injuries"]}
-    except Exception as ex:
-        print("aviso lesiones", ruta, ex)
+        sep = "&" if "?" in u else "?"
+        with urllib.request.urlopen(f"{u}{sep}apiKey={API}", timeout=15) as r:
+            return json.loads(r.read())
+    except Exception:
         return None
 
 
-def tarjetas(ruta):
-    """{equipo: [(amarillas+rojas del partido, hubo roja)]} de los últimos 4 meses."""
-    res, hoy = {}, dt.date.today()
-    for atras in range(4):
-        m = hoy.year * 12 + hoy.month - 1 - atras
+def norm(s):
+    s = s.lower()
+    for a, b in [
+        ("á", "a"), ("é", "e"), ("í", "i"), ("ó", "o"), ("ú", "u"), ("ñ", "n"),
+        ("fc", ""), ("cf", ""), ("club", ""), ("deportivo", ""), ("atletico", "atl"),
+        ("real", ""), ("united", "utd"), ("city", ""),
+    ]:
+        s = s.replace(a, b)
+    return " ".join(s.split())
+
+
+def mismo(a, b):
+    a, b = norm(a), norm(b)
+    if a == b or a in b or b in a:
+        return True
+    pa, pb = set(a.split()), set(b.split())
+    return bool(pa & pb)
+
+
+def poisson_p(l, k):
+    return (l ** k) * math.exp(-l) / math.factorial(k)
+
+
+def prob_over(l, n):
+    if l <= 0:
+        return 0
+    return round((1 - sum(poisson_p(l, k) for k in range(n + 1))) * 100)
+
+
+def prob_rango(l, a, b):
+    if l <= 0:
+        return 0
+    return round(sum(poisson_p(l, k) for k in range(a, b + 1)) * 100)
+
+
+def stats_fut(ruta, n_h, n_a):
+    hoy = datetime.now(MST)
+    evs = []
+    for d in range(1, 22):
+        f = (hoy - timedelta(days=d)).strftime("%Y%m%d")
         try:
-            d = bajar(API.format(ruta) + f"/scoreboard?dates={m // 12}{m % 12 + 1:02d}&limit=1000")
-        except Exception as ex:
-            print("aviso tarjetas", ex)
+            u = f"https://site.api.espn.com/apis/site/v2/sports/{ruta}/scoreboard?dates={f}"
+            with urllib.request.urlopen(u, timeout=8) as r:
+                data = json.loads(r.read())
+            for e in data.get("events", []):
+                if e.get("status", {}).get("type", {}).get("completed"):
+                    evs.append(e)
+        except Exception:
+            pass
+        if len(evs) >= 45:
+            break
+    co, ta, tr = [], [], []
+    for e in evs:
+        comps = e.get("competitions", [{}])[0].get("competitors", [])
+        noms = [c.get("team", {}).get("displayName", "") for c in comps]
+        if not any(mismo(x, n_h) or mismo(x, n_a) for x in noms):
             continue
-        for ev in d.get("events", []):
-            c = ev["competitions"][0]
-            if not ev["status"]["type"].get("completed") or "details" not in c:
-                continue
-            det = c["details"]
-            total = sum(bool(x.get("yellowCard")) + bool(x.get("redCard")) for x in det)
-            roja = any(x.get("redCard") for x in det)
-            for q in c["competitors"]:
-                res.setdefault(q["team"].get("abbreviation"), []).append((total, roja))
-    return res
-
-
-BASE = "https://api.prop-line.com/v1/sports"
-CLAVES = {"Premier": "soccer_epl", "LaLiga": "soccer_la_liga", "NBA": "basketball_nba",
-          "NFL": "football_nfl", "NHL": "hockey_nhl"}
-CASAS = ["draftkings", "fanduel", "betmgm", "coderemx", "strendus", "pinnacle", "bovada"]
-
-
-def momios(liga):
-    """Una sola petición por liga: ganador y total de todos los partidos."""
-    clave = os.environ.get("PROPLINE_API_KEY", "").strip()
-    if not clave:
-        return []
-    def pedir(url):
-        req = urllib.request.Request(url, headers={"X-API-Key": clave, "User-Agent": "Mozilla/5.0"})
-        with urllib.request.urlopen(req, timeout=40) as r:
-            return json.load(r)
-    try:
-        deporte = CLAVES.get(liga) or next(x["key"] for x in pedir(BASE)
-                                           if x["title"].lower().replace(" ", "") in ("ligamx", "mexicoligamx"))
-        return pedir(f"{BASE}/{deporte}/odds?markets=h2h,totals")
-    except Exception as ex:
-        print("aviso momios", liga, repr(ex))
-        return []
-
-
-def palabras(n):
-    t = unicodedata.normalize("NFKD", n).encode("ascii", "ignore").decode().lower()
-    return {w for w in t.split() if len(w) > 2} - {"club", "city", "united", "real", "new", "los", "san", "atletico"}
-
-
-def valor(p, precio):
-    dec = 1 + (precio / 100 if precio > 0 else 100 / -precio)
-    ev = p * dec - 1
-    nota = ("diferencia muy grande, desconfía del modelo" if ev > .15
-            else "hay valor según el modelo" if ev > 0 else "sin valor")
-    return f"{precio:+.0f} · modelo {p:.0%} vs momio {1 / dec:.0%} · {nota}"
-
-
-def comparar(liga, g, h, a, x, y, pl, em, pv, eventos):
-    dia = lambda ev: dt.datetime.fromisoformat(ev["commence_time"].replace("Z", "+00:00")).astimezone(
-        dt.timezone(dt.timedelta(hours=-7))).strftime("%d/%m")
-    ev = next((v for v in eventos if dia(v) == g["time"][:5] and palabras(v["home_team"]) & palabras(h["name"])
-               and palabras(v["away_team"]) & palabras(a["name"])), None)
-    if not ev:
-        return "<br><small>Sin momio disponible para este partido.</small>"
-    casas = {b["key"]: b for b in ev.get("bookmakers", [])}
-    res = {}
-    lado, p = max((("home", pl), ("draw", em), ("away", pv)), key=lambda t: t[1])
-    for c in (casas[k] for k in CASAS if k in casas):
-        for m in c.get("markets", []):
-            if m.get("suspended_at") or m.get("line_type", "main") != "main" or m.get("team"):
-                continue
-            for o in m.get("outcomes", []):
-                precio, punto = o.get("price"), o.get("point")
-                if not precio:
-                    continue
-                if m["key"] == "h2h" and o.get("side") == lado and (liga not in FUT or len(m["outcomes"]) == 3):
-                    res.setdefault("h2h", f"Ganador en {e(c['title'])}: {valor(p, precio)}")
-                if m["key"] == "totals" and o.get("name") == "Over" and punto and punto % 1 == .5:
-                    if liga in USA and USA[liga][2]:
-                        sd = 18 if liga == "NBA" else 13.5
-                        po = .5 - .5 * math.erf((punto - x - y) / (sd * math.sqrt(2)))
-                    else:
-                        po = mas(x + y, punto)
-                    res.setdefault("tot", f"Más de {punto} en {e(c['title'])}: {valor(po, precio)}")
-    return "<br>" + "<br>".join(res.values()) if res else "<br><small>Sin momio de tus casas.</small>"
-
-
-def forma(t):
-    return " ".join("G" if j["f"] > j["a"] else "P" if j["f"] < j["a"] else "E" for j in t["log"][:5])
-
-
-def razones(liga, h, a, quien):
-    u = "goles" if liga in FUT or liga == "NHL" else "puntos"
-    out = []
-    for t, local in ((h, True), (a, False)):
-        r = t["log"][:10]
-        sede = [j for j in t["log"] if j["home"] == local][:10]
-        g = sum(j["f"] > j["a"] for j in sede)
-        out.append(f"{t['name']} anota {media([j['f'] for j in r]):.1f} y recibe {media([j['a'] for j in r]):.1f} {u} "
-                   f"(últimos {len(r)}); {'en casa' if local else 'de visita'} ganó {g} de {len(sede)}.")
-        dias = (dt.datetime.now(dt.timezone(dt.timedelta(hours=-7))).date() - dt.date.fromisoformat(t["log"][0]["d"])).days
-        if dias == 1:
-            out.append(f"Ojo: {t['name']} jugó ayer y puede llegar cansado.")
-    prev = [j for j in h["log"] if j["opp"] == a.get("ab")][:5]
-    if prev:
-        out.append(f"Entre ellos: {h['name']} ganó {sum(j['f'] > j['a'] for j in prev)} de {len(prev)}.")
-    return " ".join(out)
-
-
-def tarjeta(liga, g, T, les, tar, eventos):
-    h, a = T.get(g["home"]), T.get(g["away"])
-    if not h or not a or len(h["log"]) < 5 or len(a["log"]) < 5:
-        return None
-    x, y, pl, em, pv = modelo(liga, h["log"], a["log"])
-    sim = g.get("sim")
-    if sim:
-        x_int, y_int = sim["marcador_h"], sim["marcador_a"]
-        marcador_texto = sim["marcador_texto"]
-        pl, pv = sim["prob_h"] / 100.0, sim["prob_a"] / 100.0
-    else:
-        x_int, y_int = round(x), round(y)
-        if x_int == y_int and liga in USA:
-            x_int += 1
-        marcador_texto = f"{h['name']} {x_int} contra {a['name']} {y_int}"
-
-    prob, quien = max((pl, h["name"]), (em, "Empate"), (pv, a["name"]))
-    conf = "Alta" if prob >= .68 else "Media" if prob >= .56 else "Baja"
-    a["ab"] = g["away"]
-    porque = razones(liga, h, a, quien)
-    bajas = ""
-    if les is not None:
-        for t in (h, a):
-            fuera = [n for n, s in les.get(t["name"], []) if s.lower() in ("out", "injured reserve")]
-            bajas += f"<br>Fuera en {e(t['name'])}: {e(', '.join(fuera[:6]) or 'ninguno reportado')}"
-            if len(fuera) >= 3 and conf == "Alta":
-                conf = "Media"
-    else:
-        bajas = "<br>Sin datos de lesionados: revisa las alineaciones."
-
-    bloque_sim = ""
-    if sim:
-        bloque_sim += (
-            f"<div class='pa-sim-box'><b>Marcador pronosticado (10,000 sim.): {e(marcador_texto)}</b> · "
-            f"Pace: <b>{sim['pace']} pos.</b> · Blowout: <b>{sim['riesgo_blowout']} ({sim.get('blowout_pct', 0)}%)</b></div>"
-        )
-        if sim.get("jugadores_impacto"):
-            items_imp = "".join(
-                f"<li><b>{e(j['nombre'])}:</b> {e(j['resumen'])}"
-                + (f" <span class='pa-warn'>({e(' '.join(j['rumbo']))})</span>" if j.get("rumbo") else "")
-                + "</li>"
-                for j in sim["jugadores_impacto"][:5]
-            )
-            bloque_sim += f"<div style='margin-top:8px'><b>Impacto por bajas y cambio de rumbo en jugadores:</b><ul class='pa-list'>{items_imp}</ul></div>"
-
-    g["pick"] = {
-        "quien": quien,
-        "prob": round(prob * 100),
-        "conf": conf,
-        "total": round(x_int + y_int, 1),
-        "x": x_int,
-        "y": y_int,
-        "marcador_texto": marcador_texto,
-        "pace": sim["pace"] if sim else None,
-        "porque": (
-            f"Marcador pronosticado: {marcador_texto}. "
-            + ("Partido muy parejo, no lo forzaría. " if conf == "Baja" else f"Me inclino por {quien} ({prob:.0%}). ")
-            + porque + bajas.replace("<br>", " ")
-        ),
+        try:
+            u = f"https://site.api.espn.com/apis/site/v2/sports/{ruta}/summary?event={e['id']}"
+            with urllib.request.urlopen(u, timeout=8) as r:
+                s = json.loads(r.read())
+        except Exception:
+            continue
+        dets = s.get("boxscore", {}).get("details", []) or s.get("details", [])
+        c_n = sum(1 for x in dets if "corner" in str(x.get("type", "")).lower())
+        y_n = sum(1 for x in dets if "yellow" in str(x.get("type", "")).lower())
+        r_n = sum(1 for x in dets if "red" in str(x.get("type", "")).lower())
+        if c_n:
+            co.append(c_n)
+        if y_n or r_n:
+            ta.append(y_n)
+            tr.append(r_n)
+    return {
+        "co": round(sum(co) / len(co), 1) if co else None,
+        "ta": round(sum(ta) / len(ta), 1) if ta else None,
+        "tr": round(sum(tr) / len(tr), 1) if tr else None,
     }
 
-    txt = (f"{e(porque)} {e(h['name'])} (local) llega {forma(h)} y {e(a['name'])} {forma(a)}. "
-           f"Predicción de marcador: <b>{e(marcador_texto)}</b>. "
-           + ("Es un partido muy parejo, yo no lo forzaría." if conf == "Baja"
-              else f"La ventaja se inclina a {e(quien)}."))
-    extra = f"Total esperado: {x_int + y_int}"
+
+with open("sitio/equipos.json", encoding="utf-8") as f:
+    eq_full = json.load(f)
+
+# Ejecutar motor Forebet para las Top 10 Ligas de Fútbol y enriquecer equipos.json
+forebet_data = {"partidos": [], "top10": [], "ligas": []}
+if actualizar_y_analizar_top10_futbol is not None:
+    try:
+        forebet_data = actualizar_y_analizar_top10_futbol(eq_full)
+        with open("sitio/equipos.json", "w", encoding="utf-8") as f:
+            json.dump(eq_full, f, ensure_ascii=False, indent=2)
+    except Exception as e:
+        print("Aviso Forebet:", e)
+
+eq = eq_full["leagues"]
+for l in eq:
+    eq[l]["next"] = [g for g in eq[l]["next"] if g["time"][:5] == HOY]
+
+with open("sitio/equipos.html", encoding="utf-8") as f:
+    eh = f.read()
+i = eh.find("const DATA = ") + len("const DATA = ")
+j = eh.find(";\n", i)
+eh = eh[:i] + json.dumps(eq, ensure_ascii=False) + eh[j:]
+with open("sitio/equipos.html", "w", encoding="utf-8") as f:
+    f.write(eh)
+
+for l in list(eq):
+    if l not in CLAVES:
+        del eq[l]
+
+# Guardar snapshot previo para comparar línea de apertura vs cierre
+prev_lines = {}
+if os.path.exists("sitio/data.json"):
+    try:
+        with open("sitio/data.json", encoding="utf-8") as f:
+            old_data = json.load(f)
+        for lg_old, obj_old in old_data.get("leagues", {}).items():
+            for gm_old in obj_old.get("games", []):
+                key_g = f"{lg_old}|{gm_old.get('home')}|{gm_old.get('away')}"
+                prev_lines[key_g] = {"sp": gm_old.get("sp"), "tot": gm_old.get("tot")}
+    except Exception:
+        pass
+
+act = pedir(BASE)
+act_k = {x["key"] for x in act} if act else set(CLAVES.values())
+cards, total = [], 0
+
+for liga, d in eq.items():
     if liga in FUT:
-        t = x + y
-        extra = "".join(f"Más de {l}: {mas(t, l):.0%} · Menos: {1 - mas(t, l):.0%}<br>" for l in (1.5, 2.5, 3.5))
-        extra += f"Ambos anotan: {(1 - math.exp(-x)) * (1 - math.exp(-y)):.0%}<br>"
-        hc = [j for j in h["log"][:10] if "c" in j]
-        ac = [j for j in a["log"][:10] if "c" in j]
-        if hc and ac:
-            c = media([j["c"] + j["ca"] for j in hc + ac])
-            extra += f"Córners esperados: {c:.1f} · Más de 9.5: {mas(c, 9.5):.0%}<br>"
-        k = tar.get(g["home"], [])[:10] + tar.get(g["away"], [])[:10]
-        if k:
-            m = media([v for v, _ in k])
-            extra += (f"Tarjetas esperadas: {m:.1f} · Más de 4.5: {mas(m, 4.5):.0%}<br>"
-                      f"Partidos recientes con roja: {media([r for _, r in k]):.0%}")
-    extra += comparar(liga, g, h, a, x, y, pl, em, pv, eventos)
-    return prob, (
-        f"<details data-l='{liga}' class='pa-card'><summary>"
-        f"<div class='pa-row-top'><span class='pa-badge'>{liga} · {e(g['time'][6:])}</span>"
-        f"<span class='pa-grade'>{conf}</span></div>"
-        f"<div class='pa-match'>{e(a['name'])} @ {e(h['name'])}</div>"
-        f"<div class='pa-score-line'><b>{e(marcador_texto)}</b> · Ganador: <b>{e(quien)} {prob:.0%}</b></div>"
-        f"</summary><p>{txt}{bajas}</p>{bloque_sim}<p class='pa-extra'>{extra}</p></details>"
-    )
+        # Las Top 10 ligas de fútbol ahora se muestran en la sección Forebet dedicada
+        continue
+    if not d["next"]:
+        continue
+    cl = CLAVES[liga]
+    ev = pedir(f"{BASE}/{cl}/odds?regions=us,eu&markets=h2h,spreads,totals&oddsFormat=decimal") if cl in act_k else None
+    ev = ev or []
+    for g in d["next"]:
+        th, ta = d["teams"][g["home"]], d["teams"][g["away"]]
+        if len(th["log"]) < 3 or len(ta["log"]) < 3:
+            continue
+        nh, na = th["name"], ta["name"]
+        m = next((x for x in ev if mismo(x["home_team"], nh) and mismo(x["away_team"], na)), None)
+        mh = ma = mx = sp = tot = None
+        if m:
+            for b in m["bookmakers"]:
+                for mk in b["markets"]:
+                    if mk["key"] == "h2h" and not mh:
+                        for o in mk["outcomes"]:
+                            if mismo(o["name"], nh):
+                                mh = o["price"]
+                            elif mismo(o["name"], na):
+                                ma = o["price"]
+                            else:
+                                mx = o["price"]
+                    elif mk["key"] == "spreads" and sp is None:
+                        for o in mk["outcomes"]:
+                            if mismo(o["name"], nh):
+                                sp = o["point"]
+                    elif mk["key"] == "totals" and tot is None:
+                        tot = mk["outcomes"][0]["point"]
+        fh = sum(x["f"] for x in th["log"]) / len(th["log"])
+        ch = sum(x["a"] for x in th["log"]) / len(th["log"])
+        fa = sum(x["f"] for x in ta["log"]) / len(ta["log"])
+        ca = sum(x["a"] for x in ta["log"]) / len(ta["log"])
+        eh_p = round((fh + ca) / 2, 1)
+        ea_p = round((fa + ch) / 2, 1)
+        etot = round(eh_p + ea_p, 1)
+        dif = round(eh_p - ea_p, 1)
 
+        if liga in US:
+            cands = []
+            if mh and ma:
+                ph = max(0.05, min(0.95, 0.5 + dif * 0.045))
+                pa = 1 - ph
+                cands += [
+                    (f"Gana {g['home']}", mh, round(ph * 100), f"{g['home']} {eh_p} vs {g['away']} {ea_p}"),
+                    (f"Gana {g['away']}", ma, round(pa * 100), f"{g['away']} {ea_p} vs {g['home']} {eh_p}"),
+                ]
+            if sp is not None:
+                p = max(0.05, min(0.95, 0.5 + (dif + sp) * 0.045))
+                if p >= 0.5:
+                    cands.append((f"{g['home']} {sp:+g}", 1.91, round(p * 100), f"Diferencia esperada {dif:+.1f} vs hándicap {sp:+g}"))
+                else:
+                    cands.append((f"{g['away']} {-sp:+g}", 1.91, round((1 - p) * 100), f"Diferencia esperada {-dif:+.1f} vs hándicap {-sp:+g}"))
+            if tot is not None:
+                p = max(0.05, min(0.95, 0.5 + (etot - tot) * 0.03))
+                if p >= 0.5:
+                    cands.append((f"Más de {tot}", 1.91, round(p * 100), f"Total esperado {etot} vs línea {tot}"))
+                else:
+                    cands.append((f"Menos de {tot}", 1.91, round((1 - p) * 100), f"Total esperado {etot} vs línea {tot}"))
+            if not cands:
+                gan = g["home"] if dif >= 0 else g["away"]
+                p = min(85, round((0.5 + abs(dif) * 0.045) * 100))
+                cands.append((f"Gana {gan}", None, p, f"Proyección {eh_p} - {ea_p}"))
+        else:
+            cands = [(f"Gana {g['home']}", mh, 55, "Base")]
 
-PA_THEME_CSS = """
-<style id="pa-style">
-:root{
-  --pa-bg:#090D16;--pa-card:#131B2E;--pa-card2:#182238;--pa-border:#23304A;
-  --pa-text:#F1F5F9;--pa-muted:#94A3B8;--pa-green:#10B981;--pa-green-bg:#064E3B;
-  --pa-red:#F43F5E;--pa-cyan:#38BDF8;--pa-amber:#F59E0B;--pa-amber-bg:#451A03;
-}
-body.pa-light{
-  --pa-bg:#F5F7FB;--pa-card:#FFFFFF;--pa-card2:#EEF2F7;--pa-border:#DCE3EE;
-  --pa-text:#0F172A;--pa-muted:#475569;--pa-green:#0A8F4E;--pa-green-bg:#DCFCE7;
-  --pa-red:#D13438;--pa-cyan:#0284C7;--pa-amber:#B45309;--pa-amber-bg:#FEF3C7;
-}
-body{background:var(--pa-bg)!important;color:var(--pa-text)!important;padding-bottom:135px!important}
-.card,details,.pa-card,.pa-box{background:var(--pa-card)!important;border:1px solid var(--pa-border)!important;color:var(--pa-text)!important;border-radius:16px!important;box-shadow:0 6px 20px rgba(0,0,0,.22)!important}
-button,select,input{background:var(--pa-card2)!important;color:var(--pa-text)!important;border:1px solid var(--pa-border)!important;border-radius:10px!important}
-button.on{background:var(--pa-green)!important;color:#04130A!important;border-color:var(--pa-green)!important;font-weight:700!important}
-small,.mu{color:var(--pa-muted)!important}
-b{color:var(--pa-green)}
-.r{color:var(--pa-red)!important}
-#nav{position:fixed;left:0;right:0;bottom:0;z-index:20;display:flex;background:var(--pa-card);border-top:1px solid var(--pa-border);padding-bottom:env(safe-area-inset-bottom);backdrop-filter:blur(12px)}
-#nav a{flex:1;text-align:center;padding:13px 0;color:var(--pa-muted);text-decoration:none;font:600 13px system-ui;letter-spacing:.2px}
-#nav a.active{color:var(--pa-green)}
-#fab{bottom:70px!important;background:var(--pa-green)!important;color:#04130A!important;font-weight:700!important}
-#slip{bottom:120px!important;background:var(--pa-card)!important;border:1px solid var(--pa-border)!important;color:var(--pa-text)!important}
-.pa-topbar{display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:10px}
-.pa-brand{display:flex;align-items:center;gap:8px;font-weight:800;font-size:18px;letter-spacing:-.3px}
-.pa-dot{width:8px;height:8px;border-radius:50%;background:var(--pa-green);box-shadow:0 0 8px var(--pa-green)}
-.pa-kpis{display:grid;grid-template-columns:repeat(4,1fr);gap:6px;margin:8px 0 10px}
-.pa-kpi{background:var(--pa-card);border:1px solid var(--pa-border);border-radius:12px;padding:7px 8px;text-align:center}
-.pa-kpi span{display:block;font-size:10px;color:var(--pa-muted);text-transform:uppercase;letter-spacing:.4px}
-.pa-kpi strong{font-size:14px;color:var(--pa-text)}
-.pa-slate{display:flex;gap:6px;overflow-x:auto;padding:4px 0 8px;scrollbar-width:none}
-.pa-slate::-webkit-scrollbar{display:none}
-.pa-slate button{white-space:nowrap;font-size:12px;padding:6px 10px;border-radius:999px!important}
-.pa-splits{display:grid;grid-template-columns:repeat(5,1fr);gap:4px;margin:8px 0;background:var(--pa-card2);padding:6px;border-radius:10px;border:1px solid var(--pa-border)}
-.pa-sp{text-align:center;font-size:11px}
-.pa-sp span{display:block;color:var(--pa-muted);font-size:10px}
-.pa-sp b{font-size:12px}
-.pa-chips{display:flex;flex-wrap:wrap;gap:5px;margin:7px 0}
-.pa-chip{font-size:11px;padding:3px 8px;border-radius:7px;background:var(--pa-card2);border:1px solid var(--pa-border);color:var(--pa-text)}
-.pa-chip.g{background:var(--pa-green-bg);color:var(--pa-green);border-color:var(--pa-green);font-weight:700}
-.pa-chip.c{color:var(--pa-cyan);border-color:#1E3A5F}
-.pa-chip.a{background:var(--pa-amber-bg);color:var(--pa-amber);border-color:#78350F}
-.pa-sim-box{background:var(--pa-card2);border-left:3px solid var(--pa-cyan);padding:8px 10px;border-radius:8px;margin-top:8px;font-size:13px}
-.pa-warn{color:var(--pa-amber)}
-.pa-list{margin:6px 0;padding-left:18px;font-size:13px}
-.pa-row-top{display:flex;justify-content:space-between;align-items:center;margin-bottom:4px}
-.pa-badge{font-size:11px;color:var(--pa-cyan);font-weight:600}
-.pa-grade{font-size:11px;padding:2px 8px;border-radius:999px;background:var(--pa-green-bg);color:var(--pa-green);font-weight:700}
-.pa-match{font-size:16px;font-weight:700;margin:2px 0}
-.pa-score-line{font-size:13px;color:var(--pa-muted)}
-</style>
-"""
+        best = max(cands, key=lambda x: x[2] * (x[1] or 1.85))
+        pick, momio, prob, razon = best
+        v = round((prob / 100) * momio, 2) if momio else round(prob / 55, 2)
+        total += 1
+        cards.append((v, liga, g["time"], g["home"], g["away"], nh, na, eh_p, ea_p, sp, tot, mh, ma, mx, pick, momio, prob, razon, None))
 
-PA_THEME_JS = """
-<script>
-function togglePaTheme(){
-  const b=document.body;
-  const light=b.classList.toggle('pa-light');
-  localStorage.setItem('proplab_theme',light?'light':'dark');
-  const btn=document.getElementById('pa-theme-btn');
-  if(btn)btn.textContent=light?'🌙 Oscuro':'☀️ Claro';
-}
-(function(){
-  if(localStorage.getItem('proplab_theme')==='light')document.body.classList.add('pa-light');
-})();
-</script>
-"""
+cards.sort(reverse=True)
 
-NAV = (PA_THEME_CSS +
-       '<nav id="nav"><a href="index.html">🔥 Props</a><a href="picks.html">⭐ Top Picks</a><a href="equipos.html">🛡️ Equipos</a></nav>'
-       + PA_THEME_JS)
-
-
-CORTO = r"""const HOYTX=new Intl.DateTimeFormat('es-MX',{day:'2-digit',month:'2-digit',timeZone:'America/Hermosillo'}).format(new Date());
-function paHitPct(arr,m,line,side){
-  const v=arr.filter(g=>g[m]!=null);
-  if(!v.length)return '—';
-  const ok=v.filter(g=>side==='over'?g[m]>line:g[m]<line).length;
-  return Math.round((ok/v.length)*100)+'%';
-}
-function paDvpRank(p,m){
-  const list=(typeof D!=='undefined'&&D[state.lg])?D[state.lg]:[];
-  if(!list.length||!p.dvp||!p.dvp[m])return '';
-  const map={};
-  for(const pl of list){if(pl.pos===p.pos&&pl.dvp&&pl.dvp[m])map[pl.opp]=pl.dvp[m].allowed;}
-  const vals=Object.entries(map).sort((a,b)=>b[1]-a[1]);
-  const idx=vals.findIndex(x=>x[0]===p.opp);
-  return idx>=0?`DvP #${idx+1}/${vals.length}`:'';
-}
-function paEnsureHeader(){
-  if(document.getElementById('pa-hud'))return;
-  const top=document.querySelector('header')||document.body.firstElementChild;
-  if(!top)return;
-  const hud=document.createElement('div');
-  hud.id='pa-hud';
-  const bk=localStorage.getItem('proplab_bk_mxn')||'1000';
-  hud.innerHTML=`
-    <div class="pa-topbar">
-      <div class="pa-brand"><span class="pa-dot"></span>PropLab <small style="font-size:11px;color:var(--pa-cyan)">PRO · 10K SIM</small></div>
-      <div style="display:flex;gap:6px;align-items:center">
-        <a href="picks.html" style="text-decoration:none;background:var(--pa-green-bg);color:var(--pa-green);padding:5px 10px;border-radius:9px;font-size:12px;font-weight:700">⭐ Top 10</a>
-        <button id="pa-theme-btn" onclick="togglePaTheme()" style="padding:5px 9px;font-size:12px">${localStorage.getItem('proplab_theme')==='light'?'🌙 Oscuro':'☀️ Claro'}</button>
-      </div>
-    </div>
-    <div class="pa-kpis">
-      <div class="pa-kpi"><span>Props</span><strong id="kpi-props">—</strong></div>
-      <div class="pa-kpi"><span>+EV Plays</span><strong id="kpi-ev" style="color:var(--pa-green)">—</strong></div>
-      <div class="pa-kpi"><span>Mejor Edge</span><strong id="kpi-best" style="color:var(--pa-cyan)">—</strong></div>
-      <div class="pa-kpi"><span>Bankroll</span><strong>$${bk}</strong></div>
-    </div>
-    <div class="pa-slate" id="pa-slate"></div>`;
-  top.parentNode.insertBefore(hud,top);
-}
-function paUpdateHud(list){
-  paEnsureHeader();
-  const games=new Set();
-  let evCnt=0,bestEdge=0;
-  for(const pl of list){
-    if(state.hoy&&pl.time.slice(0,5)!==HOYTX)continue;
-    const match=pl.home?`${pl.opp} @ ${pl.team}`:`${pl.team} @ ${pl.opp}`;
-    games.add(match+'|'+pl.time.slice(6));
-    for(const pr of pl.props){
-      const ed=pr.sim?pr.sim.edge:0;
-      if(ed>0)evCnt++;
-      if(ed>bestEdge)bestEdge=ed;
-    }
-  }
-  const kp=document.getElementById('kpi-props');if(kp)kp.textContent=list.length;
-  const ke=document.getElementById('kpi-ev');if(ke)ke.textContent=evCnt;
-  const kb=document.getElementById('kpi-best');if(kb)kb.textContent=bestEdge>0?'+'+bestEdge.toFixed(1)+'%':'—';
-  const sl=document.getElementById('pa-slate');
-  if(sl){
-    const cur=state.paGame||'';
-    let h=`<button class="${!cur?'on':''}" onclick="state.paGame='';render()">Todos los juegos</button>`;
-    for(const g of games){
-      const [m,hr]=g.split('|');
-      h+=`<button class="${cur===m?'on':''}" onclick="state.paGame='${m}';render()">${m} · ${hr}</button>`;
-    }
-    sl.innerHTML=h;
-  }
-}
-function corto(p,pr,side,a){
- const m=pr.m,d=p.dvp[m],l=season(p).filter(g=>g.home===p.home),u=mean(p.log.slice(0,5).map(g=>g[m]));
- const h2h=p.log.filter(g=>g.opp===p.opp);
- const s=pr.sim;
- const bk=parseFloat(localStorage.getItem('proplab_bk_mxn')||'1000')||1000;
- const kMxn=s?Math.round((s.kelly_pct/100)*bk):0;
- const dvpRk=paDvpRank(p,m);
- const splits=`<div class="pa-splits">
-   <div class="pa-sp"><span>L5</span><b>${paHitPct(p.log.slice(0,5),m,pr.line,side)}</b></div>
-   <div class="pa-sp"><span>L10</span><b>${paHitPct(p.log.slice(0,10),m,pr.line,side)}</b></div>
-   <div class="pa-sp"><span>L20</span><b>${paHitPct(p.log.slice(0,20),m,pr.line,side)}</b></div>
-   <div class="pa-sp"><span>H2H</span><b>${paHitPct(h2h,m,pr.line,side)}</b></div>
-   <div class="pa-sp"><span>Temp</span><b>${paHitPct(season(p),m,pr.line,side)}</b></div>
- </div>`;
- const chips=s?`<div class="pa-chips">
-   <span class="pa-chip g">Grado ${s.grado}</span>
-   <span class="pa-chip c">Sim 10k: ${s.proy} (${s.prob}%)</span>
-   <span class="pa-chip">Justo: ${s.fair_odds>0?'+':''}${s.fair_odds}</span>
-   <span class="pa-chip">P10–P90: ${s.p10} / ${s.p50} / ${s.p90}</span>
-   ${s.racha>=2?`<span class="pa-chip g">🔥 Racha ${s.racha}</span>`:''}
-   <span class="pa-chip">Consist: ${s.consistencia}</span>
-   ${dvpRk?`<span class="pa-chip c">${dvpRk}</span>`:''}
-   ${kMxn>0?`<span class="pa-chip g">Kelly $${kMxn} MXN</span>`:''}
- </div>`:'';
- const b=(p.sim&&p.sim.bajas_equipo&&p.sim.bajas_equipo.length)?`<div class="pa-sim-box" style="margin-top:6px"><span class="pa-warn">⚡ Ajuste bajas:</span> ${esc(p.sim.resumen_baja)}</div>`:'';
- return splits+chips+`${p.inj?'<b class="r">⚠ '+esc(p.inj)+'.</b> ':''}Proy. modelo <b>${f1(a.proj.value)}</b> ${NAMES[m]} (línea ${pr.line}). L5 prom: <b>${f1(u)}</b>. `+
- (d?`${p.opp} permite ${f1(d.allowed)} a ${p.pos} (prom. ${f1(d.avg)}). `:'')+
- (l.length?`${p.home?'Local':'Visita'}: ${f1(mean(l.map(g=>g[m])))}. `:'')+b}
-"""
-
-
-RELATO = r"""<section class="card"><b>Análisis PropAnalytix + Simulación (10,000 escenarios)</b><p>${(()=>{
-const u=mean(p.log.slice(0,5).map(g=>g[m])),h=hit(p.log.slice(0,10),m,c.line,c.side),t=season(p).filter(g=>g.home===p.home);
-const prObj=(p.props||[]).find(x=>x.m===m&&x.line===c.line);
-const s=prObj&&prObj.sim?prObj.sim:null;
-const distTxt=s?`<br><b>Distribución Monte Carlo:</b> Piso (P10) <b>${s.p10}</b> · Mediana (P50) <b>${s.p50}</b> · Techo (P90) <b>${s.p90}</b> · Momio justo <b>${s.fair_odds>0?'+':''}${s.fair_odds}</b> (Grado <b>${s.grado}</b>).`:'';
-const simTxt=p.sim?`<br><b>Contexto y bajas:</b> ${esc(p.sim.resumen_baja)} (Pace: ${p.sim.pace} pos., Blowout: ${p.sim.blowout_pct||0}%). `+(p.sim.cambios_rumbo&&p.sim.cambios_rumbo.length?`<span class="pa-warn"><b>Cambio de rumbo:</b> ${esc(p.sim.cambios_rumbo.join(' '))}</span>`:''):'';
-return `${p.inj?'<b class="r">Ojo: reporte médico: '+esc(p.inj)+'.</b> ':''}${esc(p.name)} promedia ${f1(u)} en sus últimos 5 y cumplió "${sideTx(c.side)} ${c.line}" en ${h.h} de ${h.n}. `+
-(t.length?`${p.home?'En casa':'De visita'} promedia ${f1(mean(t.map(g=>g[m])))}. `:'')+
-(d?`${p.opp} permite ${d.allowed>d.avg*1.05?'más':d.allowed<d.avg*.95?'menos':'casi lo mismo'} que el promedio a su posición. `:'')+
-`Proyección base: ${f1(a.proj.value)}, probabilidad ${f1(a.prob*100)}%. `+
-(a.prob>=.6?'Ventaja estadística sólida.':a.prob>=.5?'Ventaja moderada: gestionar stake con Kelly.':'Sin ventaja clara.')+distTxt+simTxt})()}</p></section>
- """
-
-
-EQUIPOS = [
-    ("function render(){", r"""const HOYTX=new Intl.DateTimeFormat('es-MX',{day:'2-digit',month:'2-digit',timeZone:'America/Hermosillo'}).format(new Date());
-const cuadro=k=>k?`<div class="pa-sim-box" style="margin:8px 0"><b>Marcador pronosticado: ${esc(k.marcador_texto||('Ganador: '+k.quien))} (${k.quien} ${k.prob}%)</b> · Confianza ${k.conf}${k.pace?' · Pace: '+k.pace+' pos.':''}<br>${esc(k.porque)}</div>`:'<div class="mu">Sin muestra para elegir ganador.</div>';
-function porque(t,p){const l=values(games(t.team,t.team===p.home?p.away:p.home),t.m),k=p.pick;
- let s=`Se cumplió en ${t.r.h} de ${t.r.n}; promedio ${f1(mean(l.map(x=>x.v)))} contra línea ${t.line}.`;
- if(k){const v=t.m==='total'?k.total:t.m==='team'?(t.team===p.home?k.x:k.y):null;
-  if(v!==null)s+=` El modelo espera ${v}: ${(v>t.line)===(t.side==='over')?'✅ lo apoya':'⚠ lo contradice'}.`}
- return `<div class="mu">${s}</div>`}
-function render(){"""),
-    ("${tag(t.r)}</div>`", "${tag(t.r)}${porque(t,p)}</div>`"),
-    ('(Sonora)</div>', '(Sonora)</div>${cuadro(p.pick)}'),
-    ('${own?\'\':`<div class="card">Combinado', '${cuadro(p.pick)}\n ${own?\'\':`<div class="card">Combinado'),
-    ('No hay partidos en los próximos días.', 'No quedan partidos de esta liga hoy. Revisa otra liga.'),
-    ("D=j;\n", "D=j;for(const l of Object.values(D.leagues))l.next=l.next.filter(p=>p.time.slice(0,5)===HOYTX);\n S.lg=Object.keys(D.leagues).find(k=>D.leagues[k].next.length)||S.lg;\n"),
-    ('<div class="row" id="lg">', '<div class="pa-topbar"><div class="pa-brand"><span class="pa-dot"></span>PropLab Equipos</div><button id="pa-theme-btn" onclick="togglePaTheme()" style="padding:5px 9px;font-size:12px">☀️ Claro</button></div><p class="mu">Partidos de hoy. Marcador y % ganador por simulación (10,000 escenarios). Solo +18.</p><div class="row" id="lg">'),
-]
-
-
-def render_top10_html(top10):
-    if not top10:
-        return ""
-    control_bk = (
-        "<div class='pa-box' style='padding:10px 12px;margin:10px 0;display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap'>"
-        "<div><label for='bk-mxn'><b>Bankroll (MXN):</b></label> "
-        "<input id='bk-mxn' type='number' value='1000' min='50' step='50' oninput='actKelly()' "
-        "style='width:105px;padding:6px 8px;font:inherit;font-weight:700'></div>"
-        "<small>Kelly fraccionado 0.25x (tope 5% por pick)</small></div>"
-    )
-    items = ""
-    for idx, pk in enumerate(top10, 1):
-        rumbo = f"<div class='pa-warn' style='font-size:12px;margin-top:4px'>⚠ {e(' '.join(pk['cambios_rumbo']))}</div>" if pk.get("cambios_rumbo") else ""
-        tag_real = "<span class='pa-chip g'>Momio Real</span>" if pk.get("es_real") else "<span class='pa-chip'>Ref. -110</span>"
-        racha_txt = f"<span class='pa-chip g'>🔥 Racha {pk['racha']}</span>" if pk.get("racha", 0) >= 2 else ""
-        items += (
-            f"<div class='pa-box' style='border-left:4px solid var(--pa-green)!important;padding:12px;margin:9px 0'>"
-            f"<div class='pa-row-top'><b>#{idx} {e(pk['jugador'])} ({e(pk['equipo'])}) — {e(pk['seleccion'])} ({pk['precio']:+d})</b>"
-            f"<span class='pa-grade'>Grado {e(pk.get('grado', 'A'))}</span></div>"
-            f"<small>{e(pk['partido'])}</small>"
-            f"<div class='pa-chips'>{tag_real}"
-            f"<span class='pa-chip c'>Sim 10k: {pk['proy_sim']} (Línea {pk['linea']})</span>"
-            f"<span class='pa-chip'>P10–P90: {pk.get('p10', '-')} / {pk.get('p50', '-')} / {pk.get('p90', '-')}</span>"
-            f"<span class='pa-chip'>Justo: {pk.get('fair_odds', -110):+d}</span>"
-            f"{racha_txt}"
-            f"<span class='pa-chip g'>Prob {pk['prob_pct']}% · Edge +{pk['edge_pct']}%</span>"
-            f"<span class='pa-chip g'>Kelly {pk['kelly_pct']}% (<span class='kelly-mxn' data-pct='{pk['kelly_pct']}'>${pk['kelly_mxn']} MXN</span>)</span></div>"
-            f"<small>{e(pk['resumen_baja'])}</small>{rumbo}</div>"
-        )
-    return f"<h2>🔥 Top 10 Mejores Apuestas (Edge + Probabilidad · 10k sim.)</h2>{control_bk}{items}"
-
-
-def main():
-    with open("sitio/equipos.json", encoding="utf-8") as f:
-        eq = json.load(f)["leagues"]
-    with open("sitio/data.json", encoding="utf-8") as f:
-        jug = json.load(f)
-
-    les_por_liga = {}
-    for liga, d in eq.items():
-        les = lesiones(USA[liga][0]) if liga in USA else None
-        les_por_liga[liga] = les
-        if les:
-            rep = {n: s for v in les.values() for n, s in v}
-            for p in jug.get(liga, []):
-                if p["name"] in rep:
-                    p["inj"] = rep[p["name"]]
-            for p in jug.get(liga, []):
-                for i in p.get("imp", []):
-                    i["out"] = rep.get(i["name"], "").lower() in ("out", "injured reserve")
-        d["next"] = [g for g in d["next"] if g["time"][:5] == HOY]
-
-    top10_sim = ejecutar_simulacion_proplab(eq, jug, les_por_liga) if ejecutar_simulacion_proplab else []
-
-    cuerpo, todos = "", []
-    for liga, d in eq.items():
-        les = les_por_liga.get(liga)
-        tar = tarjetas(FUT[liga]) if liga in FUT else {}
-        ev = momios(liga)
-        cards = [c for g in d["next"] if (c := tarjeta(liga, g, d["teams"], les, tar, ev))]
-        todos += cards
-        if cards:
-            cuerpo += f"<h2>{liga}</h2><p><small>{historial(liga, d['teams'])}</small></p>" + "".join(c for _, c in cards)
-
-    with open("sitio/equipos.json", encoding="utf-8") as f:
-        completo = json.load(f)
-    completo["leagues"] = eq
-    with open("sitio/equipos.json", "w", encoding="utf-8") as f:
-        json.dump(completo, f, ensure_ascii=False)
-
-    top = "".join(c for _, c in sorted(todos, key=lambda t: -t[0])[:5])
-    botones = "".join(f"<button onclick=\"ver('{l}')\">{l or 'Todas'}</button> " for l in ["", *eq])
-    bloque_top10 = render_top10_html(top10_sim)
-
-    script_ui = (
-        "<script>function ver(l){document.querySelectorAll('details').forEach(d=>d.hidden=l&&d.dataset.l!==l)}"
-        "function actKelly(){const inp=document.getElementById('bk-mxn');if(!inp)return;"
-        "const bk=Math.max(0,parseFloat(inp.value)||0);localStorage.setItem('proplab_bk_mxn',bk);"
-        "document.querySelectorAll('.kelly-mxn').forEach(el=>{const pct=parseFloat(el.dataset.pct)||0;"
-        "el.textContent='$'+Math.round((pct/100)*bk)+' MXN'})}"
-        "(function(){const inp=document.getElementById('bk-mxn'),sv=localStorage.getItem('proplab_bk_mxn');"
-        "if(inp&&sv){inp.value=sv}actKelly()})();"
-        "if(new Intl.DateTimeFormat('es-MX',{day:'2-digit',month:'2-digit',timeZone:'America/Hermosillo'}).format(new Date())!=='"
-        f"{HOY}')document.getElementById('viejo').textContent='⚠ Aún no se actualizan los picks de hoy.'</script>"
-    )
-
-    pagina = ('<!DOCTYPE html><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">'
-              '<title>PropLab Picks</title><style>body{font:15px/1.5 system-ui;max-width:720px;margin:auto;padding:12px}'
-              'details{padding:12px;margin:10px 0}summary{cursor:pointer;list-style:none}'
-              'button{font:inherit;padding:7px 11px;margin-bottom:6px}</style>'
-              '<div class="pa-topbar"><div class="pa-brand"><span class="pa-dot"></span>PropLab Picks ' + HOY + '</div>'
-              '<button id="pa-theme-btn" onclick="togglePaTheme()" style="padding:5px 9px;font-size:12px">☀️ Claro</button></div>'
-              '<p><small>Toca un partido para ver marcador pronosticado, ritmo e impacto de bajas. Estimaciones, no garantías. Solo +18.</small></p>'
-              f'<p id="viejo"></p>{botones}{bloque_top10}<h2>Los más probables</h2>{top or "No hay partidos pendientes hoy."}{cuerpo}'
-              + script_ui + NAV)
-    with open("sitio/picks.html", "w", encoding="utf-8") as f:
-        f.write(pagina)
-    with open("sitio/data.json", "w", encoding="utf-8") as f:
-        json.dump(jug, f, ensure_ascii=False)
-    with open("sitio/index.html", encoding="utf-8") as f:
-        s = f.read()
-    marca = '<section class="card"><b>Defensa vs. posición</b>'
-    s = s.replace(marca, RELATO + marca, 1)
-    for antes, despues in (
-            ('/* ========= INTERFAZ ========= */', CORTO + '/* ========= INTERFAZ ========= */'),
-            ('<div class="acts"><button data-open', '<p style="margin:8px 0">${corto(p,pr,side,a)}</p><div class="acts"><button data-open'),
-            ("sort:'edge',cur:null", "sort:'edge',hoy:true,paGame:'',cur:null"),
-            ("for(const pr of p.props){if(",
-             "const mStr=p.home?`${p.opp} @ ${p.team}`:`${p.team} @ ${p.opp}`;\n  if(state.paGame&&mStr!==state.paGame)continue;\n  if(state.hoy&&p.time.slice(0,5)!==HOYTX)continue;\n  for(const pr of p.props){if("),
-            ("const list=D[state.lg]||[];", "const list=D[state.lg]||[];paUpdateHud(list);"),
-            ("$('wins').innerHTML=", "$('wins').innerHTML=`<button data-hoy=\"1\" class=\"${state.hoy?'on':''}\">Solo hoy</button>`+"),
-            ("if(d.win)state.win=d.win;", "if(d.hoy)state.hoy=!state.hoy;\n if(d.win)state.win=d.win;"),
-            ("'No hay resultados.'", "'No hay resultados. Toca «Solo hoy» o «Todos los juegos».'"),
-            ('</body>', NAV + '</body>')):
-        if antes not in s:
-            print("AVISO: no se encontro", antes)
-        s = s.replace(antes, despues, 1)
-    s = s.replace("Prop Slip", "Mi boleto").replace("Mayor edge", "Más valor").replace("Mayor hit rate", "Más veces cumplido")
-    with open("sitio/index.html", "w", encoding="utf-8") as f:
-        f.write(s)
+# Integración con MotorSimulacion para NBA / Player Props Top 10
+top10_props_html = ""
+if MotorSimulacion is not None:
     try:
-        with open("sitio/equipos.html", encoding="utf-8") as f:
-            q = f.read()
-        for antes, despues in EQUIPOS:
-            if antes not in q:
-                print("AVISO equipos: no se encontro", antes)
-            q = q.replace(antes, despues, 1)
-        with open("sitio/equipos.html", "w", encoding="utf-8") as f:
-            f.write(q + NAV)
-    except OSError as ex:
-        print("aviso equipos", ex)
+        motor = MotorSimulacion(n_sims=5000)
+        if os.path.exists("sitio/data.json"):
+            with open("sitio/data.json", encoding="utf-8") as f:
+                data_json = json.load(f)
+            data_json = motor.enriquecer_data_json(data_json, eq_full, prev_lines)
+            with open("sitio/data.json", "w", encoding="utf-8") as f:
+                json.dump(data_json, f, ensure_ascii=False, indent=2)
+            top10 = data_json.get("top10_picks", [])
+            if top10:
+                filas = []
+                for idx, pk in enumerate(top10, 1):
+                    side_esp = "MÁS" if pk["side"] == "OVER" else "MENOS"
+                    mkt_esp = {"PTS": "Puntos", "REB": "Rebotes", "AST": "Asistencias", "PRA": "Pts+Reb+Ast"}.get(pk["market"], pk["market"])
+                    alertas = " ".join(pk.get("flags", []))
+                    filas.append(f"""
+                    <div class="card" style="border-left:4px solid #00e676">
+                      <div class="top"><span class="liga">#{idx} TOP PICK · {pk['matchup']}</span><span>Momio {pk['odds']}</span></div>
+                      <div class="partido">{pk['player']} ({pk['team']}) — {side_esp} {pk['line']} {mkt_esp}</div>
+                      <div class="sub">Proyección Monte Carlo: {pk['proj']} | Prob: {pk['prob_est']}% vs Implícita: {pk['prob_imp']}%</div>
+                      <div class="pick"><span class="p">Edge +{pk['edge']}% · Kelly {pk['kelly_pct']}%</span><span class="prob">{pk['prob_est']}%</span></div>
+                      <div class="razon">{alertas}</div>
+                    </div>""")
+                top10_props_html = f'<h2 style="font-size:15px;color:#00e676;margin:16px 0 8px">🔥 Top 10 Player Props NBA (Simulación Monte Carlo)</h2>' + "".join(filas)
+    except Exception as e:
+        print("Aviso MotorSimulacion:", e)
 
+# Construcción de tarjetas HTML para deportes US
+body = []
+for v, liga, tm, ha, aa, nh, na, eh_p, ea_p, sp, tot, mh, ma, mx, pick, momio, prob, razon, st in cards:
+    extra = []
+    if sp is not None:
+        extra.append(f"Hándicap {ha} {sp:+g}")
+    if tot is not None:
+        extra.append(f"Línea {tot}")
+    if mh and ma:
+        extra.append(f"Momios {mh} / {ma}")
+    mtxt = f" · Momio {momio}" if momio else ""
+    body.append(f"""<div class="card">
+<div class="top"><span class="liga">{liga}</span><span>{tm}</span></div>
+<div class="partido">{nh} vs {na}</div>
+<div class="sub">Proyección: {ha} {eh_p} - {aa} {ea_p}{' · ' + ' · '.join(extra) if extra else ''}</div>
+<div class="pick"><span class="p">{pick}{mtxt}</span><span class="prob">{prob}%</span></div>
+<div class="razon">{razon}</div>
+</div>""")
 
-if __name__ == "__main__":
-    main()
+# Construcción de sección Forebet Top 10 Ligas de Fútbol
+fb_partidos = forebet_data.get("partidos", [])
+fb_top10 = forebet_data.get("top10", [])
+fb_ligas = forebet_data.get("ligas", [])
+
+ligas_opts = '<option value="ALL">Todas las Top 10 Ligas</option>' + "".join(
+    f'<option value="{lg}">{lg}</option>' for lg in fb_ligas
+)
+
+top10_fut_cards = []
+for idx, fp in enumerate(fb_top10, 1):
+    pr = fp["pred"]
+    hm = fp["home"]
+    aw = fp["away"]
+    tag_dia = "HOY" if fp["es_hoy"] else fp["time"][:5]
+    top10_fut_cards.append(f"""
+    <div class="card" style="border-left:4px solid #38bdf8">
+      <div class="top">
+        <span class="liga">#{idx} · {fp['liga']} ({tag_dia})</span>
+        <span>{fp['time']} · Momio {fp['mejor_momio']}</span>
+      </div>
+      <div class="partido">{hm['name']} vs {aw['name']}</div>
+      <div class="sub">1X2: <b>{pr['p1']}%</b> | <b>{pr['px']}%</b> | <b>{pr['p2']}%</b> · Marcador Exacto: <b>{pr['exact_score']}</b> ({pr['exact_prob']}%) · xG: {pr['xg_total']}</div>
+      <div class="pick">
+        <span class="p">⚽ {fp['mejor_apuesta']}</span>
+        <span class="prob">{fp['mejor_prob']}% · Edge +{fp['edge']}%</span>
+      </div>
+      <div class="razon" data-kelly="{fp['kelly_pct']}">
+        Stake sugerido (0.25x Kelly): <b class="stake-mxn">$0 MXN</b> ({fp['kelly_pct']}% bankroll) · {pr['pick_ou']} ({pr['prob_ou']}%) · Ambos anotan: {pr['pick_btts']} ({pr['btts_yes']}%)
+      </div>
+    </div>""")
+
+forebet_rows = []
+for idx, fp in enumerate(fb_partidos):
+    pr = fp["pred"]
+    hm = fp["home"]
+    aw = fp["away"]
+    forma_h = "".join(
+        f'<span class="f-badge f-{r}">{r}</span>' for r in hm["forma"]
+    ) or '<span class="f-badge">-</span>'
+    forma_a = "".join(
+        f'<span class="f-badge f-{r}">{r}</span>' for r in aw["forma"]
+    ) or '<span class="f-badge">-</span>'
+
+    bajas_h = ", ".join(fp["bajas"]["home"][:3]) if fp["bajas"]["home"] else "Sin bajas clave reportadas"
+    bajas_a = ", ".join(fp["bajas"]["away"][:3]) if fp["bajas"]["away"] else "Sin bajas clave reportadas"
+    top3_txt = " · ".join(f"{sc} ({pb}%)" for sc, pb in pr["top3_scores"])
+    momios_txt = (
+        f"1: {fp['momios']['1'] or '-'} | X: {fp['momios']['X'] or '-'} | 2: {fp['momios']['2'] or '-'}"
+    )
+
+    forebet_rows.append(f"""
+    <div class="fb-card" data-liga="{fp['liga']}" data-hoy="{'1' if fp['es_hoy'] else '0'}">
+      <div class="fb-head">
+        <span><b>{fp['liga']}</b> · {fp['pais']}</span>
+        <span>{fp['time']} MST</span>
+      </div>
+      <div class="fb-match">
+        <div class="fb-team">
+          <div class="t-name">#{hm['pos']} {hm['name']} <span class="t-rec">({hm['record']} · {hm['ppg']} PPG)</span></div>
+          <div class="t-form">{forma_h}</div>
+        </div>
+        <div class="fb-score-box">
+          <div class="fb-exact">{pr['exact_score']}</div>
+          <div class="fb-xg">xG {pr['xg_home']} - {pr['xg_away']}</div>
+        </div>
+        <div class="fb-team" style="text-align:right">
+          <div class="t-name"><span class="t-rec">({aw['record']} · {aw['ppg']} PPG)</span> {aw['name']} #{aw['pos']}</div>
+          <div class="t-form" style="justify-content:flex-end">{forma_a}</div>
+        </div>
+      </div>
+
+      <div class="fb-probs">
+        <div class="pb-item {'pb-win' if pr['p1']>=pr['px'] and pr['p1']>=pr['p2'] else ''}"><span>1 (Local)</span><b>{pr['p1']}%</b></div>
+        <div class="pb-item {'pb-win' if pr['px']>pr['p1'] and pr['px']>pr['p2'] else ''}"><span>X (Empate)</span><b>{pr['px']}%</b></div>
+        <div class="pb-item {'pb-win' if pr['p2']>pr['p1'] and pr['p2']>=pr['px'] else ''}"><span>2 (Visita)</span><b>{pr['p2']}%</b></div>
+        <div class="pb-item pb-pick"><span>Pronóstico</span><b>{pr['pick_1x2']} ({pr['prob_pick']}%)</b></div>
+      </div>
+
+      <div class="fb-markets">
+        <span><b>{pr['pick_ou']}</b> ({pr['prob_ou']}%)</span>
+        <span>Ambos Anotan: <b>{pr['pick_btts']}</b> ({pr['btts_yes']}%)</span>
+        <span>Doble Op: <b>1X {pr['p1x']}%</b> / <b>X2 {pr['px2']}%</b></span>
+      </div>
+
+      <details class="fb-details">
+        <summary>Ver ficha de equipos, marcadores exactos y análisis Forebet</summary>
+        <div class="fb-grid">
+          <div>
+            <b>{hm['name']} (Local)</b><br>
+            Goles casa: {hm['home_gf']} GF / {hm['home_ga']} GC · Portería a cero: {hm['cs_pct']}% · Over 2.5: {hm['ov25_pct']}% · BTTS: {hm['btts_pct']}%<br>
+            <span style="color:#fca5a5">Bajas: {bajas_h}</span>
+          </div>
+          <div>
+            <b>{aw['name']} (Visita)</b><br>
+            Goles visita: {aw['away_gf']} GF / {aw['away_ga']} GC · Portería a cero: {aw['cs_pct']}% · Over 2.5: {aw['ov25_pct']}% · BTTS: {aw['btts_pct']}%<br>
+            <span style="color:#fca5a5">Bajas: {bajas_a}</span>
+          </div>
+        </div>
+        <div class="fb-extra">
+          Top 3 Marcadores: <b>{top3_txt}</b> · Córners est: ~{fp['corners_est']} · Tarjetas est: ~{fp['cards_est']} · Momios 1X2: {momios_txt}
+        </div>
+      </details>
+    </div>""")
+
+forebet_section_html = f"""
+<div class="fb-panel">
+  <div class="fb-panel-header">
+    <div>
+      <h2 style="font-size:16px;color:#38bdf8;margin:0">⚽ Centro Forebet · Top 10 Ligas de Fútbol</h2>
+      <div class="sub" style="margin:2px 0 0">Modelo Poisson Bivariado + Dixon-Coles + 10,000 Simulaciones Monte Carlo · {len(fb_partidos)} partidos analizados</div>
+    </div>
+    <div class="fb-controls">
+      <label style="font-size:11px;color:#94a3b8">Bankroll MXN:
+        <input id="bankrollInput" type="number" value="1000" min="50" step="50" style="width:78px;background:#0f172a;color:#fff;border:1px solid #334155;border-radius:6px;padding:4px 6px;font-size:12px">
+      </label>
+      <select id="filtroFecha" style="background:#0f172a;color:#fff;border:1px solid #334155;border-radius:6px;padding:4px 8px;font-size:12px">
+        <option value="ALL">Hoy + Próximos 3 días</option>
+        <option value="HOY">Solo Hoy ({HOY})</option>
+      </select>
+      <select id="filtroLiga" style="background:#0f172a;color:#fff;border:1px solid #334155;border-radius:6px;padding:4px 8px;font-size:12px">
+        {ligas_opts}
+      </select>
+    </div>
+  </div>
+
+  {('<h3 style="font-size:14px;color:#38bdf8;margin:12px 0 6px">🏆 Top 10 Picks de Fútbol (Mayor Probabilidad + Edge)</h3>' + ''.join(top10_fut_cards)) if top10_fut_cards else ''}
+
+  <h3 style="font-size:14px;color:#e2e8f0;margin:14px 0 6px">📊 Pronósticos por Partido (1X2 · Marcador Exacto · O/U 2.5 · BTTS)</h3>
+  <div id="listaForebet">
+    {''.join(forebet_rows) if forebet_rows else '<div class="vacio">No hay partidos programados en las próximas 72 horas.</div>'}
+  </div>
+</div>
+"""
+
+html = f"""<!doctype html>
+<html lang="es"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Picks de hoy · PropLab & Forebet</title>
+<style>
+body{{font-family:system-ui,sans-serif;background:#0b1220;color:#e5e7eb;margin:0;padding:16px}}
+.wrap{{max-width:860px;margin:auto}}
+h1{{font-size:20px;margin:0 0 4px}}
+.sub{{color:#94a3b8;font-size:13px;margin-bottom:10px}}
+.nav{{display:flex;gap:10px;margin-bottom:14px;flex-wrap:wrap}}
+.nav a{{color:#93c5fd;text-decoration:none;font-size:13px;background:#1e293b;padding:6px 12px;border-radius:8px}}
+.card{{background:#111827;border:1px solid #1f2937;border-radius:12px;padding:14px;margin-bottom:10px}}
+.top{{display:flex;justify-content:space-between;font-size:12px;color:#94a3b8;margin-bottom:4px}}
+.liga{{color:#60a5fa;font-weight:600}}
+.partido{{font-size:16px;font-weight:700;margin-bottom:4px}}
+.pick{{display:flex;justify-content:space-between;align-items:center;background:#0f172a;padding:8px 12px;border-radius:8px;margin-top:8px}}
+.p{{color:#34d399;font-weight:700;font-size:15px}}
+.prob{{background:#1e3a8a;color:#bfdbfe;padding:3px 9px;border-radius:999px;font-size:12px;font-weight:700}}
+.razon{{font-size:12px;color:#cbd5e1;margin-top:6px}}
+.vacio{{text-align:center;color:#94a3b8;padding:30px 10px}}
+.fb-panel{{background:#0f172a;border:1px solid #1e293b;border-radius:14px;padding:14px;margin-bottom:18px}}
+.fb-panel-header{{display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:10px;border-bottom:1px solid #1e293b;padding-bottom:10px}}
+.fb-controls{{display:flex;gap:8px;flex-wrap:wrap;align-items:center}}
+.fb-card{{background:#111827;border:1px solid #1f2937;border-radius:12px;padding:12px;margin-bottom:10px}}
+.fb-head{{display:flex;justify-content:space-between;font-size:11px;color:#94a3b8;margin-bottom:6px}}
+.fb-match{{display:grid;grid-template-columns:1fr auto 1fr;gap:10px;align-items:center}}
+.t-name{{font-size:14px;font-weight:700;color:#f8fafc}}
+.t-rec{{font-size:11px;font-weight:400;color:#94a3b8}}
+.t-form{{display:flex;gap:3px;margin-top:4px}}
+.f-badge{{font-size:10px;font-weight:700;padding:1px 5px;border-radius:4px;background:#334155;color:#fff}}
+.f-G{{background:#16a34a}}
+.f-E{{background:#ca8a04}}
+.f-P{{background:#dc2626}}
+.fb-score-box{{text-align:center;background:#0b1220;border:1px solid #1e293b;border-radius:8px;padding:5px 10px}}
+.fb-exact{{font-size:16px;font-weight:800;color:#38bdf8}}
+.fb-xg{{font-size:11px;color:#94a3b8}}
+.fb-probs{{display:grid;grid-template-columns:repeat(4,1fr);gap:6px;margin-top:10px}}
+.pb-item{{background:#0b1220;border:1px solid #1e293b;border-radius:8px;padding:6px;text-align:center;font-size:12px}}
+.pb-item span{{display:block;font-size:10px;color:#94a3b8}}
+.pb-win{{border-color:#2563eb;background:#172554}}
+.pb-pick{{border-color:#059669;background:#064e3b;color:#a7f3d0}}
+.fb-markets{{display:flex;justify-content:space-between;flex-wrap:wrap;gap:8px;font-size:12px;color:#cbd5e1;margin-top:8px;padding-top:8px;border-top:1px dashed #1f2937}}
+.fb-details{{margin-top:8px;font-size:12px;color:#cbd5e1}}
+.fb-details summary{{cursor:pointer;color:#60a5fa;font-weight:600;font-size:12px}}
+.fb-grid{{display:grid;grid-template-columns:1fr 1fr;gap:10px;margin-top:8px;background:#0b1220;padding:8px;border-radius:8px}}
+.fb-extra{{margin-top:6px;font-size:11px;color:#94a3b8}}
+@media(max-width:600px){{.fb-match{{grid-template-columns:1fr}}.fb-probs{{grid-template-columns:repeat(2,1fr)}}.fb-grid{{grid-template-columns:1fr}}}}
+</style></head>
+<body><div class="wrap">
+<h1>Picks de hoy · PropLab & Forebet</h1>
+<div class="sub">{HOY} · {len(fb_partidos)} partidos Top 10 Fútbol · {total} partidos otros deportes (Hora Hermosillo)</div>
+<div class="nav"><a href="index.html">Inicio</a><a href="equipos.html">Equipos (10 Ligas + US)</a></div>
+{forebet_section_html}
+{top10_props_html}
+{('<h2 style="font-size:15px;color:#60a5fa;margin:16px 0 8px">🏀🏈⚾ Otros Deportes de Hoy</h2>' + ''.join(body)) if body else ''}
+</div>
+<script>
+const selLiga = document.getElementById('filtroLiga');
+const selFecha = document.getElementById('filtroFecha');
+const inpBank = document.getElementById('bankrollInput');
+
+function filtrarForebet() {{
+  const lg = selLiga.value;
+  const fc = selFecha.value;
+  document.querySelectorAll('.fb-card').forEach(c => {{
+    const okLiga = (lg === 'ALL' || c.dataset.liga === lg);
+    const okFecha = (fc === 'ALL' || c.dataset.hoy === '1');
+    c.style.display = (okLiga && okFecha) ? 'block' : 'none';
+  }});
+}}
+
+function actualizarKellyMXN() {{
+  const bank = Math.max(0, parseFloat(inpBank.value) || 1000);
+  document.querySelectorAll('[data-kelly]').forEach(el => {{
+    const pct = parseFloat(el.dataset.kelly) || 0;
+    const mxn = Math.round((bank * pct) / 100);
+    const span = el.querySelector('.stake-mxn');
+    if (span) span.textContent = '$' + mxn.toLocaleString('es-MX') + ' MXN';
+  }});
+}}
+
+selLiga.addEventListener('change', filtrarForebet);
+selFecha.addEventListener('change', filtrarForebet);
+inpBank.addEventListener('input', actualizarKellyMXN);
+actualizarKellyMXN();
+</script>
+<script src="extras.js"></script><script>if("serviceWorker"in navigator)navigator.serviceWorker.register("sw.js")</script>
+</body></html>"""
+
+with open("sitio/picks.html", "w", encoding="utf-8") as f:
+    f.write(html)
+print("OK picks.html (Forebet Top 10 Ligas + NBA):", len(fb_partidos), "partidos futbol,", total, "otros")
