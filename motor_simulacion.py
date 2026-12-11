@@ -590,6 +590,5 @@ def ejecutar_simulacion_proplab(eq, jug, les_por_liga):
             todos_picks.extend(picks_g)
 
     validos = [x for x in todos_picks if x["edge_pct"] > 0 and x["prob_pct"] >= 53.0]
-    # Prioriza momios reales de casa primero, luego mejor score (Edge + Probabilidad)
     validos.sort(key=lambda x: (1 if x["es_real"] else 0, x["score"], x["edge_pct"]), reverse=True)
     return validos[:10]
