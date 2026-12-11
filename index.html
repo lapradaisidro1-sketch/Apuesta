@@ -36,4 +36,113 @@ const dataService=(()=>{let db={NBA:{players:[]},NFL:{players:[]}};
 /* ========= MOTOR ANALÍTICO ========= */
 const NAMES={pts:'Puntos',reb:'Rebotes',ast:'Asistencias',tpm:'Triples',pra:'PRA',pass:'Yardas Pase',rec:'Recepciones',rush:'Yardas Carrera',td:'TDs'};
 const MKTS={NBA:['pts','reb','ast','tpm','pra'],NFL:['pass','rec','rush','td']};
-const WINS=[['5','L5'],['10','L10'],['20','L20'],['h2h','H2H'],['season','Tempor
+const WINS=[['5','L5'],['10','L10'],['20','L20'],['h2h','H2H'],['season','Temporada']];
+const mean=a=>a.length?a.reduce((x,y)=>x+y,0)/a.length:0;
+const season=p=>p.log.filter(g=>g.cur);
+const windowOf=(p,w)=>w==='h2h'?p.log.filter(g=>g.opp===p.opp):w==='season'?season(p):p.log.slice(0,+w);
+function hit(games,m,line,side){const h=games.filter(g=>side==='over'?g[m]>line:g[m]<line).length;return{h,n:games.length,pct:games.length?Math.round(h/games.length*100):null}}
+function projection(p,m){
+ const s=season(p),l10=mean(s.slice(0,10).map(g=>g[m])),sa=mean(s.map(g=>g[m])),d=p.dvp[m];
+ const def=d?sa*Math.min(1.25,Math.max(.75,d.allowed/d.avg)):sa,loc=s.filter(g=>g.home===p.home),ven=(loc.length?mean(loc.map(g=>g[m])):sa)*p.pace;
+ const parts=[['Promedio L10',l10,.40],['Promedio temporada',sa,.25],['Ajuste DvP',def,.20],['Local/visita',ven,.15]];
+ const sd=Math.sqrt(s.reduce((a,g)=>a+(g[m]-sa)**2,0)/(s.length-1))||1;
+ return{value:parts.reduce((a,x)=>a+x[1]*x[2],0),parts,sd}}
+function erf(x){const t=1/(1+.3275911*Math.abs(x)),y=1-((((1.061405429*t-1.453152027)*t+1.421413741)*t-.284496736)*t+.254829592)*t*Math.exp(-x*x);return x<0?-y:y}
+function probOver(mu,sd,line,m){
+ if(m==='td'||m==='tpm'){let term=Math.exp(-mu),cdf=term;for(let k=1;k<=Math.floor(line);k++){term*=mu/k;cdf+=term}return line<0?1:1-cdf}
+ return .5-.5*erf((line-mu)/(sd*Math.SQRT2))}
+const clamp=x=>Math.min(.97,Math.max(.03,x));
+const implied=o=>o<0?-o/(100-o):100/(o+100);
+const decimal=o=>o<0?1+100/-o:1+o/100;
+const american=d=>d>=2?'+'+Math.round((d-1)*100):String(Math.round(-100/(d-1)));
+const fmtO=o=>o>0?'+'+o:String(o);
+/* Momio de línea alterna: estimado a partir del momio base y la dispersión. No es de ninguna casa. */
+function oddsFor(p,pr,line,side){
+ if(line===pr.line)return{o:pr[side],est:false};
+ const {sd}=projection(p,pr.m),vig=implied(pr.over)+implied(pr.under);
+ let lo=0,hi=pr.line*3+10;const target=implied(pr.over)/vig;
+ for(let k=0;k<40;k++){const mid=(lo+hi)/2;probOver(mid,sd,pr.line,pr.m)<target?lo=mid:hi=mid}
+ const po=probOver(lo,sd,line,pr.m),q=clamp((side==='over'?po:1-po)*vig);
+ return{o:Math.round(q>=.5?-100*q/(1-q):100*(1-q)/q),est:true}}
+function analyze(p,pr,line,side){
+ const proj=projection(p,pr.m),po=clamp(probOver(proj.value,proj.sd,line,pr.m)),prob=side==='over'?po:1-po,odds=oddsFor(p,pr,line,side);
+ return{proj,prob,odds,imp:implied(odds.o),edge:(prob-implied(odds.o))*100}}
+const bestSide=(p,pr)=>analyze(p,pr,pr.line,'over').edge>=analyze(p,pr,pr.line,'under').edge?'over':'under';
+
+/* ========= INTERFAZ ========= */
+const $=id=>document.getElementById(id),esc=s=>String(s).replace(/[&<>"']/g,c=>'&#'+c.charCodeAt(0)+';');
+const state={lg:'NBA',win:'10',mkt:'all',q:'',sort:'edge',cur:null,slip:[]};
+const find=id=>dataService.getLeague(id.slice(0,3)).players.find(p=>p.id===id);
+const initials=n=>n.split(/[ -]/).map(x=>x[0]).slice(0,2).join('');
+const match=p=>p.home?`${p.opp} @ ${p.team}`:`${p.team} @ ${p.opp}`;
+const sideTx=s=>s==='over'?'Más de':'Menos de';
+const f1=x=>(Math.round(x*10)/10).toString();
+const sign=x=>(x>0?'+':'')+f1(x)+'%';
+const badge=h=>h.pct===null?'<span class="badge">Sin juegos</span>':`<span class="badge ${h.pct>=70?'hi':h.pct<=30?'lo':''}">${h.pct}% (${h.h}/${h.n})</span>`;
+function bars(games,m,line,side,big){
+ const g=games.slice().reverse();if(!g.length)return'<div class="mu">Sin partidos en esta ventana.</div>';
+ const bw=big?34:28,W=big?Math.max(340,g.length*bw):280,step=W/Math.max(g.length,big?10:10),H=big?190:44,top=big?16:2,max=Math.max(line,...g.map(x=>x[m]),1)*1.1,y=v=>top+(H-top)*(1-v/max);
+ return`<svg viewBox="0 0 ${W} ${big?H+30:H}" style="width:100%;display:block" role="img" aria-label="Partidos frente a la línea">${g.map((x,i)=>{const v=x[m],ok=side==='over'?v>line:v<line,X=i*step+2,w=step-4,c=X+w/2;return`<rect x="${X}" y="${y(v)}" width="${w}" height="${Math.max(2,H-y(v))}" rx="2" fill="var(--${ok?'g':'r'})"><title>${x.date} ${x.opp}: ${v}</title></rect>`+(big?`<text x="${c}" y="${y(v)-4}" fill="#fff" font-size="${g.length>15?8:11}" text-anchor="middle">${v}</text><text x="${c}" y="${H+12}" fill="#8b95a9" font-size="${g.length>15?6:9}" text-anchor="middle">${x.home?'':'@'}${x.opp}</text><text x="${c}" y="${H+24}" fill="#8b95a9" font-size="${g.length>15?5:8}" text-anchor="middle">${x.date.slice(5)}</text>`:'')}).join('')}<line x1="0" x2="${W}" y1="${y(line)}" y2="${y(line)}" stroke="#fff" stroke-dasharray="5 4" opacity=".8"/></svg>`}
+function chips(){
+ $('leagues').innerHTML=['NBA','NFL'].map(l=>`<button data-lg="${l}" class="${state.lg===l?'on':''}">${l}</button>`).join('');
+ $('wins').innerHTML=WINS.map(([k,t])=>`<button data-win="${k}" class="${state.win===k?'on':''}">${t}</button>`).join('');
+ $('mkts').innerHTML=['all',...MKTS[state.lg]].map(k=>`<button data-mkt="${k}" class="${state.mkt===k?'on':''}">${k==='all'?'Todos':NAMES[k]}</button>`).join('')}
+function feed(){
+ const q=state.q.toLowerCase();let list=[];
+ for(const p of dataService.getLeague(state.lg).players){
+  if(q&&!`${p.name} ${p.team} ${p.opp}`.toLowerCase().includes(q))continue;
+  for(const pr of p.props){if(state.mkt!=='all'&&pr.m!==state.mkt)continue;
+   const side=bestSide(p,pr),a=analyze(p,pr,pr.line,side),h=hit(windowOf(p,state.win),pr.m,pr.line,side);list.push({p,pr,side,a,h})}}
+ list.sort((x,y)=>state.sort==='edge'?y.a.edge-x.a.edge:(y.h.pct??-1)-(x.h.pct??-1)||y.h.n-x.h.n);
+ $('feed').innerHTML=list.slice(0,60).map(({p,pr,side,a,h})=>`<article class="card"><div class="top"><div class="av">${initials(p.name)}</div><div><b>${esc(p.name)}</b><div class="mu">${p.pos} · ${p.team} · ${match(p)} - ${p.time}</div></div></div>
+ <p style="margin:9px 0 5px"><b class="${side==='over'?'g':'r'}">${sideTx(side)} ${pr.line}</b> ${NAMES[pr.m]} <b>${fmtO(a.odds.o)}</b> <span class="mu">línea de referencia, momio supuesto</span></p>
+ <p style="margin:0 0 8px">${badge(h)} <span class="${a.edge>0?'g':'r'}">Edge ${sign(a.edge)}</span></p>${bars(p.log.slice(0,10),pr.m,pr.line,side,false)}
+ <div class="acts"><button data-open="${p.id}|${pr.m}|${side}">Análisis</button><button data-add="${p.id}|${pr.m}|${side}|${pr.line}">+ Slip</button></div></article>`).join('')||`<div class="card">${'No hay resultados.'}</div>`}
+function detail(){
+ const c=state.cur,p=find(c.id),pr=p.props.find(x=>x.m===c.m),m=c.m,games=windowOf(p,state.win),a=analyze(p,pr,c.line,c.side),d=p.dvp[m],s=season(p);
+ const av=g=>g.length?f1(mean(g.map(x=>x[m]))):'—';
+ const tone=!d?null:d.rank>=21?['g','Matchup favorable al Más']:d.rank<=10?['r','Matchup difícil']:['mu','Matchup neutral'];
+ const vol=state.lg==='NBA'?'Tiros intentados':p.pos==='QB'?'Pases intentados':p.pos==='RB'?'Acarreos + targets':'Targets';
+ const rows=[['Local',s.filter(g=>g.home)],['Visita',s.filter(g=>!g.home)]];
+ const v5=mean(p.log.slice(0,5).map(g=>g.vol)),vs=mean(s.map(g=>g.vol));
+ $('detail').innerHTML=`<div class="row"><button data-close="1">← Volver</button></div>
+ <div class="top" style="margin-top:8px"><div class="av">${initials(p.name)}</div><div><b style="font-size:17px">${esc(p.name)}</b><div class="mu">${p.pos} · ${match(p)} - ${p.time} · datos reales</div></div></div>
+ <div class="row">${p.props.map(x=>`<button data-m="${x.m}" class="${x.m===m?'on':''}">${NAMES[x.m]}</button>`).join('')}</div>
+ <div class="row">${WINS.map(([k,t])=>`<button data-win="${k}" class="${state.win===k?'on':''}">${t}</button>`).join('')}</div>
+ <div class="stack"><section class="card"><div class="row"><button data-side="over" class="${c.side==='over'?'on':''}">Más</button><button data-side="under" class="${c.side==='under'?'on':''}">Menos</button><span style="flex:1"></span><button data-step="-1" aria-label="Bajar línea">−</button><b style="font-size:20px;min-width:52px;text-align:center">${c.line}</b><button data-step="1" aria-label="Subir línea">+</button></div>
+ <p>${badge(hit(games,m,c.line,c.side))} <span class="mu">${games.length} partidos en la ventana</span></p>${bars(games,m,c.line,c.side,true)}</section>
+ <section class="card"><div class="kv"><div><span class="mu">Promedio</span><b>${av(games)}</b></div><div><span class="mu">Proyección</span><b>${f1(a.proj.value)}</b></div><div><span class="mu">Edge</span><b class="${a.edge>0?'g':'r'}">${sign(a.edge)}</b></div></div>
+ <p>Momio de tu casa (para esta línea): <input id="odds" type="number" value="${a.odds.o}" style="width:90px"></p>
+ <p class="mu">Prob. del modelo ${f1(a.prob*100)}% − implícita ${f1(a.imp*100)}% (momio ${fmtO(a.odds.o)}${pr.custom&&c.line===pr.line?'':', supuesto o estimado'})</p>
+ <table><tr><th>Componente</th><th>Valor</th><th>Peso</th><th>Aporta</th></tr>${a.proj.parts.map(([n,v,w])=>`<tr><td>${n}</td><td>${f1(v)}</td><td>${w*100}%</td><td>${f1(v*w)}</td></tr>`).join('')}</table>
+ <div class="acts"><button class="on" data-add="${p.id}|${m}|${c.side}|${c.line}">Agregar al Slip</button></div></section>
+ <section class="card"><b>Defensa vs. posición</b>${d?`<p style="margin:6px 0">${p.opp} permite ${f1(d.allowed)} ${NAMES[m]} por juego a ${p.pos} <b>(Rank #${d.rank} de ${d.of})</b></p><span class="${tone[0]}">● ${tone[1]}</span><div class="mu">#1 = la que menos permite.</div>`:'<p class="mu">Sin datos.</p>'}</section>
+ <section class="card"><b>Splits de temporada</b><table><tr><th>Situación</th><th>PJ</th><th>${NAMES[m]}</th><th>Volumen</th></tr>${rows.map(([n,g])=>`<tr><td>${n}</td><td>${g.length}</td><td>${av(g)}</td><td>${g.length?f1(mean(g.map(x=>x.vol))):'—'}</td></tr>`).join('')}</table></section>
+ <section class="card"><div class="kv"><div><span class="mu">${state.lg==='NBA'?'Minutos':'Partidos'}</span><b>${state.lg==='NBA'?f1(mean(games.map(g=>g.min))):games.length}</b></div><div><span class="mu">${vol}</span><b>${f1(mean(games.map(g=>g.vol)))}</b></div><div><span class="mu">Tendencia L5</span><b class="${v5>=vs?'g':'r'}">${sign((v5/vs-1)*100)}</b></div></div></section></div>`}
+function slip(){
+ $('fab').textContent=`Prop Slip (${state.slip.length})`;
+ const picks=state.slip.map(k=>{const p=find(k.id),pr=p.props.find(x=>x.m===k.m);return{...k,p,a:analyze(p,pr,k.line,k.side)}});
+ const dec=picks.reduce((a,x)=>a*decimal(x.a.odds.o),1),prob=picks.reduce((a,x)=>a*x.a.prob,1),corr=new Set(picks.map(x=>match(x.p))).size<picks.length;
+ $('slip').innerHTML='<b>Prop Slip</b>'+(picks.length?picks.map((x,i)=>`<div class="pick"><div>${esc(x.p.name)}<div class="mu">${sideTx(x.side)} ${x.line} ${NAMES[x.m]} · ${fmtO(x.a.odds.o)}${x.a.odds.est?' est.':''} · modelo ${f1(x.a.prob*100)}%</div></div><button data-del="${i}" aria-label="Quitar">✕</button></div>`).join('')+
+ `<p>Momio parlay: <b>${american(dec)}</b> (${dec.toFixed(2)}x)<br>Prob. combinada del modelo: <b>${f1(prob*100)}%</b><br>Prob. implícita del momio: <b>${f1(100/dec)}%</b><br>Valor esperado por $100: <b class="${prob*dec>1?'g':'r'}">$${f1((prob*dec-1)*100)}</b></p><div class="mu">${corr?'Hay picks del mismo partido: están correlacionados y este cálculo no lo considera. ':''}Se asume que los picks son independientes.</div>`:'<p class="mu">Agrega picks desde las tarjetas.</p>')}
+function all(){chips();feed();if(state.cur)detail();slip()}
+document.addEventListener('click',e=>{
+ const b=e.target.closest('button');if(!b)return;const d=b.dataset;
+ if(b.id==='fab'){$('slip').hidden=!$('slip').hidden;return}
+ if(d.lg){state.lg=d.lg;state.mkt='all'}
+ if(d.win)state.win=d.win;
+ if(d.mkt)state.mkt=d.mkt;
+ if(d.open){const[id,m,side]=d.open.split('|');state.cur={id,m,side,line:find(id).props.find(x=>x.m===m).line};$('modal').hidden=false;$('modal').scrollTop=0}
+ if(d.m){state.cur.m=d.m;state.cur.line=find(state.cur.id).props.find(x=>x.m===d.m).line}
+ if(d.side)state.cur.side=d.side;
+ if(d.step)state.cur.line=Math.max(.5,state.cur.line+Number(d.step)*(state.cur.m==='pass'?5:1));
+ if(d.close){state.cur=null;$('modal').hidden=true}
+ if(d.add){const[id,m,side,line]=d.add.split('|'),i=state.slip.findIndex(x=>x.id===id&&x.m===m),k={id,m,side,line:+line};i<0?state.slip.push(k):state.slip[i]=k;$('slip').hidden=false}
+ if(d.del)state.slip.splice(+d.del,1);
+ all()});
+document.addEventListener('change',e=>{if(e.target.id!=='odds')return;const o=+e.target.value;if(Math.abs(o)<100)return;
+ const c=state.cur,pr=find(c.id).props.find(x=>x.m===c.m);pr.line=c.line;pr[c.side]=o;pr.custom=true;all()});
+$('q').oninput=e=>{state.q=e.target.value;feed()};$('sort').onchange=e=>{state.sort=e.target.value;feed()};
+dataService.load().then(j=>{$('status').textContent=`Datos reales actualizados el ${j.updated}. Líneas y momios NO son de casas de apuestas.`+(j.errors.length?' Una liga no se pudo actualizar.':'');all()}).catch(e=>{$('status').textContent=e.message});
+</script>
+<script src="extras.js"></script></body></html>
