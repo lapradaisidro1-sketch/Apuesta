@@ -1,15 +1,17 @@
 """Orquestador unificado PropLab: Fútbol (Top 10 Ligas), NBA, NFL y NHL + Historial Real (ROI/Yield)."""
-import json, math, html, os, sys, unicodedata, urllib.request, datetime as dt
+import json, math, html, os, sys, traceback, unicodedata, urllib.request, datetime as dt
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 try:
     from motor_simulacion import ejecutar_simulacion_proplab
-except ImportError:
+except Exception as ex:
+    print("aviso import motor_simulacion:", ex)
     ejecutar_simulacion_proplab = None
 
 try:
     from futbol_forebet import actualizar_y_analizar_top10_futbol, TOP_10_LIGAS
-except ImportError:
+except Exception as ex:
+    print("aviso import futbol_forebet:", ex)
     actualizar_y_analizar_top10_futbol = None
     TOP_10_LIGAS = []
 
@@ -25,8 +27,15 @@ HOY = AHORA_MST.strftime("%d/%m")
 HOY_ISO = AHORA_MST.strftime("%Y-%m-%d")
 ACTUALIZADO_TXT = AHORA_MST.strftime("%Y-%m-%d %H:%M MST")
 
-e = lambda x: html.escape(str(x))
+e = lambda x: html.escape(str(x if x is not None else ""))
 media = lambda a: sum(a) / len(a) if a else 0
+
+
+def num(val, default=0.0):
+    try:
+        return float(val) if val is not None else float(default)
+    except (TypeError, ValueError):
+        return float(default)
 
 
 def bajar(url):
@@ -221,11 +230,14 @@ def tarjeta(liga, g, T, les, tar, eventos):
         return None
     x, y, pl, em, pv = modelo(liga, h["log"], a["log"])
     sim = g.get("sim")
-    if sim:
-        x_int, y_int = sim["marcador_h"], sim["marcador_a"]
-        marcador_texto = sim["marcador_texto"]
-        pl, pv = sim["prob_h"] / 100.0, sim["prob_a"] / 100.0
+    if isinstance(sim, dict):
+        x_int = int(num(sim.get("marcador_h"), round(x)))
+        y_int = int(num(sim.get("marcador_a"), round(y)))
+        marcador_texto = sim.get("marcador_texto") or f"{h['name']} {x_int} - {a['name']} {y_int}"
+        pl = num(sim.get("prob_h"), pl * 100) / 100.0
+        pv = num(sim.get("prob_a"), pv * 100) / 100.0
     else:
+        sim = None
         x_int, y_int = round(x), round(y)
         if x_int == y_int and liga in USA:
             x_int += 1
@@ -249,18 +261,20 @@ def tarjeta(liga, g, T, les, tar, eventos):
     if sim:
         extras_sim = []
         if sim.get("cuartos"):
-            extras_sim.append(" · ".join(sim["cuartos"]))
+            extras_sim.append(" · ".join(str(q) for q in sim["cuartos"]))
         elif sim.get("periodos"):
-            extras_sim.append(" · ".join(sim["periodos"]))
+            extras_sim.append(" · ".join(str(p) for p in sim["periodos"]))
+        tot_p = num(sim.get("total_proy"), x_int + y_int)
+        spr_p = num(sim.get("spread_proy"), x_int - y_int)
         bloque_sim += (
             f"<div class='pa-sim-box'><b>Marcador proyectado (10k sim.): {e(marcador_texto)}</b> · "
-            f"Total: <b>{sim.get('total_proy', x_int + y_int)}</b> · Hándicap: <b>{sim.get('spread_proy', x_int - y_int):+.1f}</b>"
+            f"Total: <b>{tot_p}</b> · Hándicap: <b>{spr_p:+.1f}</b>"
             + (f"<br><small>{e(' | '.join(extras_sim))}</small>" if extras_sim else "")
             + "</div>"
         )
         if sim.get("jugadores_impacto"):
             items_imp = "".join(
-                f"<li><b>{e(j['nombre'])}:</b> {e(j['resumen'])}"
+                f"<li><b>{e(j.get('nombre', ''))}:</b> {e(j.get('resumen', ''))}"
                 + (f" <span class='pa-warn'>({e(' '.join(j['rumbo']))})</span>" if j.get("rumbo") else "")
                 + "</li>"
                 for j in sim["jugadores_impacto"][:6]
@@ -275,21 +289,21 @@ def tarjeta(liga, g, T, les, tar, eventos):
         "x": x_int,
         "y": y_int,
         "marcador_texto": marcador_texto,
-        "pace": sim["pace"] if sim else None,
+        "pace": sim.get("pace") if sim else None,
         "porque": f"Proyección: {marcador_texto} ({quien} {prob:.0%}). {porque}{bajas.replace('<br>', ' ')}",
     }
 
     txt = (f"{e(porque)} {e(h['name'])} (local) llega {forma(h)} y {e(a['name'])} {forma(a)}. "
            f"Marcador proyectado: <b>{e(marcador_texto)}</b> ({conf}).")
-    extra = f"Total proyectado: {sim.get('total_proy', x_int + y_int) if sim else x_int + y_int}"
+    extra = f"Total proyectado: {num(sim.get('total_proy'), x_int + y_int) if sim else x_int + y_int}"
     chip_momio, ml_precio, detalle_momio = comparar(liga, g, h, a, x, y, pl, em, pv, eventos)
     extra += detalle_momio
     badge_momio = f"<div style='margin-top:5px'><span class='pa-chip g'>💵 {e(chip_momio)}</span></div>" if chip_momio else ""
 
     pick_equipo = None
     if prob >= 0.56:
-        cuota_dec = round(1 + (ml_precio / 100 if ml_precio > 0 else 100 / -ml_precio), 2) if ml_precio else None
-        cuota_justa = round(1.0 / prob, 2)
+        cuota_dec = round(1 + (ml_precio / 100 if ml_precio > 0 else 100 / -ml_precio), 2) if (ml_precio and ml_precio != 0) else None
+        cuota_justa = round(1.0 / max(0.05, prob), 2)
         ev_pct = round(((prob * cuota_dec) - 1.0) * 100.0, 1) if cuota_dec else round((prob - 0.53) * 45.0, 1)
         if ev_pct > 1.0:
             pick_equipo = {
@@ -311,9 +325,10 @@ def tarjeta(liga, g, T, les, tar, eventos):
                 "justificacion": f"Marcador proyectado {marcador_texto}. {porque}",
             }
 
+    hora_txt = g.get("time", "")[6:]
     html_card = (
         f"<details data-l='{liga}' data-sec='us' class='pa-card'><summary>"
-        f"<div class='pa-row-top'><span class='pa-badge'>{liga} · {e(g['time'][6:])} MST</span>"
+        f"<div class='pa-row-top'><span class='pa-badge'>{liga} · {e(hora_txt)} MST</span>"
         f"<span class='pa-grade'>{conf}</span></div>"
         f"<div class='pa-match'>{e(a['name'])} @ {e(h['name'])}</div>"
         f"<div class='pa-score-line'><b>{e(marcador_texto)}</b> · Probabilidad: <b>{e(quien)} {prob:.0%}</b></div>"
@@ -332,7 +347,7 @@ def _cargar_historial():
         if os.path.exists(HISTORIAL_PATH):
             with open(HISTORIAL_PATH, encoding="utf-8") as f:
                 data = json.load(f)
-                if isinstance(data, dict) and "picks" in data:
+                if isinstance(data, dict) and isinstance(data.get("picks"), list):
                     return data
     except Exception as ex:
         print("aviso cargar historial:", ex)
@@ -342,7 +357,7 @@ def _cargar_historial():
 def _actualizar_y_guardar_historial(picks_hoy, eq_data, jug_data):
     hist = _cargar_historial()
     registros = hist.setdefault("picks", [])
-    existentes = {r["id"]: r for r in registros if "id" in r}
+    existentes = {r["id"]: r for r in registros if isinstance(r, dict) and "id" in r}
 
     resultados_eq = {}
     for lg, d in eq_data.items():
@@ -363,15 +378,15 @@ def _actualizar_y_guardar_historial(picks_hoy, eq_data, jug_data):
         if r.get("estado") != "PENDIENTE":
             continue
         fecha_r = r.get("fecha", "")
-        if fecha_r >= HOY_ISO:
+        if not fecha_r or fecha_r >= HOY_ISO:
             continue
 
         if r.get("tipo") == "Jugador" and r.get("jugador"):
             jlog = resultados_jug.get((r["jugador"].lower(), fecha_r))
-            m_key = r.get("mercado", "").lower()
-            if jlog and m_key in jlog:
-                val_real = float(jlog[m_key])
-                linea = float(r.get("linea", 0))
+            m_key = str(r.get("mercado", "")).lower()
+            if jlog and m_key in jlog and jlog[m_key] is not None:
+                val_real = num(jlog[m_key], 0.0)
+                linea = num(r.get("linea"), 0.0)
                 if val_real == linea:
                     r["estado"] = "ANULADO"
                 elif (r.get("lado_ou") == "OVER" and val_real > linea) or (r.get("lado_ou") == "UNDER" and val_real < linea):
@@ -380,10 +395,10 @@ def _actualizar_y_guardar_historial(picks_hoy, eq_data, jug_data):
                     r["estado"] = "FALLADO"
                 r["resultado_real"] = f"{val_real} {r.get('mercado')}"
         else:
-            p_lower = r.get("partido", "").lower()
+            p_lower = str(r.get("partido", "")).lower()
             for (h_low, a_low, d_str), (fh, fa, h_nom, a_nom) in resultados_eq.items():
                 if d_str == fecha_r and (h_low[:6] in p_lower and a_low[:6] in p_lower):
-                    sel = r.get("seleccion", "").lower()
+                    sel = str(r.get("seleccion", "")).lower()
                     if "over 2.5" in sel or "más de 2.5" in sel:
                         r["estado"] = "ACERTADO" if (fh + fa) >= 3 else "FALLADO"
                     elif "under 2.5" in sel or "menos de 2.5" in sel:
@@ -411,8 +426,9 @@ def _actualizar_y_guardar_historial(picks_hoy, eq_data, jug_data):
             continue
         pid = f"{HOY_ISO}|{pk.get('deporte', '')}|{pk.get('partido', '')}|{pk.get('seleccion', '')}"
         if pid not in existentes:
-            prob_val = float(pk.get("prob_pct", 50.0))
-            c_justa = pk.get("cuota_justa") or round(100.0 / max(5.0, prob_val), 2)
+            prob_val = num(pk.get("prob_pct"), 50.0)
+            c_justa = num(pk.get("cuota_justa"), round(100.0 / max(5.0, prob_val), 2))
+            c_dec = num(pk.get("cuota_dec"), 0.0)
             registros.append({
                 "id": pid,
                 "fecha": HOY_ISO,
@@ -425,10 +441,10 @@ def _actualizar_y_guardar_historial(picks_hoy, eq_data, jug_data):
                 "mercado": pk.get("mercado", ""),
                 "seleccion": pk.get("seleccion", ""),
                 "linea": pk.get("linea", ""),
-                "cuota": pk.get("cuota_dec") or c_justa,
-                "es_cuota_real": bool(pk.get("cuota_dec")),
+                "cuota": c_dec if c_dec > 1.0 else c_justa,
+                "es_cuota_real": c_dec > 1.0,
                 "prob_est": prob_val,
-                "ev": pk.get("edge_pct", 0.0),
+                "ev": num(pk.get("edge_pct"), 0.0),
                 "confianza": pk.get("confianza", ""),
                 "estado": "PENDIENTE",
                 "resultado_real": "",
@@ -450,7 +466,7 @@ def _actualizar_y_guardar_historial(picks_hoy, eq_data, jug_data):
 
     n_eval = len(evaluados)
     win_rate = round((len(acertados) / n_eval) * 100.0, 1) if n_eval else None
-    ganancia_unidades = sum((float(r.get("cuota", 1.91)) - 1.0) if r["estado"] == "ACERTADO" else -1.0 for r in evaluados)
+    ganancia_unidades = sum((num(r.get("cuota"), 1.91) - 1.0) if r["estado"] == "ACERTADO" else -1.0 for r in evaluados)
     roi = round((ganancia_unidades / n_eval) * 100.0, 1) if n_eval else None
 
     por_deporte = {}
@@ -460,7 +476,7 @@ def _actualizar_y_guardar_historial(picks_hoy, eq_data, jug_data):
         st["tot"] += 1
         if r["estado"] == "ACERTADO":
             st["ok"] += 1
-            st["u"] += float(r.get("cuota", 1.91)) - 1.0
+            st["u"] += num(r.get("cuota"), 1.91) - 1.0
         else:
             st["u"] -= 1.0
 
@@ -720,16 +736,18 @@ def render_unified_picks_html(picks_unificados):
 
     cards = ""
     for idx, pk in enumerate(picks_unificados, 1):
-        conf = pk.get("confianza", "Confianza media")
+        conf = pk.get("confianza") or "Confianza media"
         grade_cls = "pa-grade" if conf == "Alta confianza" else "pa-grade med"
-        prob_val = float(pk.get("prob_pct", 50.0))
-        cuota_justa = pk.get("cuota_justa") or round(100.0 / max(5.0, prob_val), 2)
-        cuota_real = pk.get("cuota_dec") if pk.get("es_real", True) and pk.get("cuota_dec") else None
+        prob_val = num(pk.get("prob_pct"), 50.0)
+        cuota_justa = num(pk.get("cuota_justa"), round(100.0 / max(5.0, prob_val), 2))
+        c_dec = num(pk.get("cuota_dec"), 0.0)
+        cuota_real = c_dec if (pk.get("es_real", True) and c_dec > 1.0) else None
         cuota_txt = f"Cuota {cuota_real:.2f}" if cuota_real else f"Sin cuota real (Justa {cuota_justa:.2f})"
         tag_cuota_cls = "pa-chip g" if cuota_real else "pa-chip"
         justif = pk.get("justificacion") or pk.get("resumen_baja") or "Respaldo estadístico del modelo."
         rumbo = f"<div class='pa-warn' style='font-size:12px;margin-top:4px'>⚠ {e(' '.join(pk['cambios_rumbo']))}</div>" if pk.get("cambios_rumbo") else ""
-        kelly_pct = float(pk.get("kelly_pct", 0.0))
+        kelly_pct = num(pk.get("kelly_pct"), 0.0)
+        edge_pct = num(pk.get("edge_pct"), 0.0)
 
         cards += (
             f"<div class='pa-box uni-pick' "
@@ -744,7 +762,7 @@ def render_unified_picks_html(picks_unificados):
             f"<div class='pa-chips'>"
             f"<span class='{tag_cuota_cls}'>💵 {e(cuota_txt)}</span>"
             f"<span class='pa-chip c'>Prob. Est: {prob_val}% (Justa {cuota_justa:.2f})</span>"
-            f"<span class='pa-chip g'>EV / Edge: +{pk.get('edge_pct', 0)}%</span>"
+            f"<span class='pa-chip g'>EV / Edge: +{edge_pct}%</span>"
             f"<span class='pa-chip g'>Kelly {kelly_pct}% (<span class='kelly-mxn' data-pct='{kelly_pct}'>${int(round(kelly_pct * 10))} MXN</span>)</span>"
             f"</div>"
             f"<small><b>Justificación:</b> {e(justif)}</small><br>"
@@ -755,110 +773,121 @@ def render_unified_picks_html(picks_unificados):
 
 
 def render_forebet_html(forebet_data):
-    partidos = forebet_data.get("partidos", [])
-    ligas = forebet_data.get("ligas", [])
-    if not partidos and not ligas:
-        return ""
+    try:
+        partidos = forebet_data.get("partidos", []) if isinstance(forebet_data, dict) else []
+        ligas = forebet_data.get("ligas", []) if isinstance(forebet_data, dict) else []
+        if not partidos and not ligas:
+            return ""
 
-    hoy_partidos = [p for p in partidos if p.get("es_hoy")]
-    conteo_por_liga_hoy = {}
-    for p in hoy_partidos:
-        conteo_por_liga_hoy[p["liga"]] = conteo_por_liga_hoy.get(p["liga"], 0) + 1
+        hoy_partidos = [p for p in partidos if p.get("es_hoy")]
+        conteo_por_liga_hoy = {}
+        for p in hoy_partidos:
+            lg_n = p.get("liga", "")
+            conteo_por_liga_hoy[lg_n] = conteo_por_liga_hoy.get(lg_n, 0) + 1
 
-    opts = '<option value="ALL">Todas las Top 10 Ligas</option>' + "".join(
-        f'<option value="{e(lg)}">{e(lg)} ({conteo_por_liga_hoy.get(lg, 0)} hoy)</option>' for lg in ligas
-    )
-
-    chips_ligas_hoy = ""
-    if conteo_por_liga_hoy:
-        chips_ligas_hoy = "<div class='pa-chips' style='margin-top:8px'>" + "".join(
-            f"<button type='button' onclick=\"seleccionarLigaFut('{e(lg)}')\" style='font-size:11px;padding:4px 8px'>{e(lg)}: <b>{cnt}</b></button>"
-            for lg, cnt in conteo_por_liga_hoy.items()
-        ) + "</div>"
-
-    rows_cards = ""
-    for fp in partidos:
-        pr = fp["pred"]
-        hm, aw = fp["home"], fp["away"]
-        forma_h = "".join(f"<span class='f-b f-{r}'>{r}</span>" for r in hm["forma"]) or "<span class='f-b'>-</span>"
-        forma_a = "".join(f"<span class='f-b f-{r}'>{r}</span>" for r in aw["forma"]) or "<span class='f-b'>-</span>"
-        bajas_h = ", ".join(fp["bajas"]["home"][:3]) if fp["bajas"]["home"] else "Sin bajas reportadas"
-        bajas_a = ", ".join(fp["bajas"]["away"][:3]) if fp["bajas"]["away"] else "Sin bajas reportadas"
-        top3_txt = " · ".join(f"{sc} ({pb}%)" for sc, pb in pr["top3_scores"])
-
-        st_badge = ""
-        if fp.get("estado") == "in":
-            st_badge = f"<span class='pa-chip a'>🔴 EN VIVO {e(fp.get('marcador_live', ''))}</span>"
-        elif fp.get("estado") == "post":
-            st_badge = f"<span class='pa-chip'>✅ FINAL {e(fp.get('marcador_live', ''))}</span>"
-
-        m1, mx, m2 = fp["momios"]["1"], fp["momios"]["X"], fp["momios"]["2"]
-        ov25_m, un25_m = fp["momios"].get("ov25"), fp["momios"].get("un25")
-        casa_lbl = f" ({e(fp['momios']['casa'])})" if fp["momios"].get("casa") else ""
-        odds_bar = ""
-        if m1 or mx or m2 or ov25_m:
-            odds_bar = (
-                f"<div class='fb-odds-bar'>"
-                f"<span class='pa-chip g'>💵 Cuotas{casa_lbl}: 1: <b>{m1 or '-'}</b> · X: <b>{mx or '-'}</b> · 2: <b>{m2 or '-'}</b>"
-                + (f" · O2.5: <b>{ov25_m}</b> / U2.5: <b>{un25_m or '-'}</b>" if ov25_m else "")
-                + "</span></div>"
-            )
-
-        tiros_h_txt = f"{hm['shots_pg']} tiros/p" if hm.get("shots_pg") is not None else "Tiros: sin desglose en fuente"
-        tiros_a_txt = f"{aw['shots_pg']} tiros/p" if aw.get("shots_pg") is not None else "Tiros: sin desglose en fuente"
-        corners_txt = " · ".join(f"{k}: {v}%" for k, v in pr["corners_ou"].items())
-        cards_txt = " · ".join(f"{k}: {v}%" for k, v in pr["cards_ou"].items())
-
-        rows_cards += (
-            f"<div class='pa-box fb-item' data-liga='{e(fp['liga'])}' data-hoy='{'1' if fp['es_hoy'] else '0'}' style='padding:12px;margin:9px 0'>"
-            f"<div class='pa-row-top'><span class='pa-badge'>{e(fp['liga'])} · {e(fp['pais'])} · {e(fp.get('importancia', ''))}</span><small>{e(fp['time'])} MST</small></div>"
-            f"{st_badge}"
-            f"<div class='fb-match'>"
-            f"<div><div class='fb-team'>#{hm['pos']} {e(hm['name'])} <span class='fb-rec'>({hm['record']} · {hm['ppg']} PPG)</span></div><div class='fb-form'>{forma_h}</div></div>"
-            f"<div class='fb-score-box'><div class='fb-exact'>{pr['exact_score']}</div><div class='fb-xg'>xG {pr['xg_home']} - {pr['xg_away']}</div></div>"
-            f"<div style='text-align:right'><div class='fb-team'><span class='fb-rec'>({aw['record']} · {aw['ppg']} PPG)</span> {e(aw['name'])} #{aw['pos']}</div><div class='fb-form' style='justify-content:flex-end'>{forma_a}</div></div>"
-            f"</div>"
-            f"{odds_bar}"
-            f"<div class='fb-probs'>"
-            f"<div class='pb-it {'pb-win' if pr['p1']>=pr['px'] and pr['p1']>=pr['p2'] else ''}'><span>1 (Local)</span><b>{pr['p1']}%</b></div>"
-            f"<div class='pb-it {'pb-win' if pr['px']>pr['p1'] and pr['px']>pr['p2'] else ''}'><span>X (Empate)</span><b>{pr['px']}%</b></div>"
-            f"<div class='pb-it {'pb-win' if pr['p2']>pr['p1'] and pr['p2']>=pr['px'] else ''}'><span>2 (Visita)</span><b>{pr['p2']}%</b></div>"
-            f"<div class='pb-it pb-pick'><span>Pick 1X2</span><b>{pr['pick_1x2']} ({pr['prob_pick']}%)</b></div>"
-            f"</div>"
-            f"<div class='fb-mkts'>"
-            f"<span><b>{pr['pick_ou']}</b> ({pr['prob_ou']}%)</span>"
-            f"<span>BTTS: <b>{pr['pick_btts']}</b> ({pr['btts_yes']}%)</span>"
-            f"<span>DNB: <b>1 ({pr['dnb_1']}%)</b> / <b>2 ({pr['dnb_2']}%)</b></span>"
-            f"</div>"
-            f"<details style='margin-top:8px;padding:8px!important;box-shadow:none!important'><summary><small style='color:var(--pa-cyan)!important;font-weight:600'>Ver mercados completos (Goles 0.5–4.5, 1T/2T, Córners 7.5–11.5, Tarjetas, Bajas)</small></summary>"
-            f"<div class='fb-grid'>"
-            f"<div><b>{e(hm['name'])} (Local)</b><br>Casa: {hm['home_gf']} GF / {hm['home_ga']} GC · Portería cero: {hm['cs_pct']}% · Over 2.5: {hm['ov25_pct']}% · BTTS: {hm['btts_pct']}% · {tiros_h_txt}<br>Descanso: {hm['descanso_dias'] or 'N/D'} días · <span class='pa-warn'>Bajas: {e(bajas_h)}</span></div>"
-            f"<div><b>{e(aw['name'])} (Visita)</b><br>Visita: {aw['away_gf']} GF / {aw['away_ga']} GC · Portería cero: {aw['cs_pct']}% · Over 2.5: {aw['ov25_pct']}% · BTTS: {aw['btts_pct']}% · {tiros_a_txt}<br>Descanso: {aw['descanso_dias'] or 'N/D'} días · <span class='pa-warn'>Bajas: {e(bajas_a)}</span></div>"
-            f"</div>"
-            f"<div style='margin-top:6px;line-height:1.6'><small>"
-            f"<b>Marcadores exactos:</b> {top3_txt}<br>"
-            f"<b>Goles totales:</b> O0.5 {pr['ov05']}% · O1.5 {pr['ov15']}% · O2.5 {pr['ov25']}% · O3.5 {pr['ov35']}% · O4.5 {pr['ov45']}%<br>"
-            f"<b>Goles equipo & Mitades:</b> Local O0.5 ({pr['h_ov05']}%) / O1.5 ({pr['h_ov15']}%) · Visita O0.5 ({pr['a_ov05']}%) / O1.5 ({pr['a_ov15']}%) · 1T O0.5 ({pr['ht_ov05']}%) / O1.5 ({pr['ht_ov15']}%) · 2T O0.5 ({pr['sh_ov05']}%)<br>"
-            f"<b>Córners (est. {pr['corners_tot']}):</b> {corners_txt} · 1T O4.5 ({pr['corners_ht_ov45']}%) · Más córners: {pr['more_corners']}<br>"
-            f"<b>Tarjetas (est. {pr['cards_tot']}):</b> {cards_txt}"
-            f"</small></div></details></div>"
+        opts = '<option value="ALL">Todas las Top 10 Ligas</option>' + "".join(
+            f'<option value="{e(lg)}">{e(lg)} ({conteo_por_liga_hoy.get(lg, 0)} hoy)</option>' for lg in ligas
         )
 
-    return (
-        f"<div data-sec='fut' style='margin-top:12px'>"
-        f"<div class='pa-box' style='padding:12px;margin-bottom:10px'>"
-        f"<div class='pa-row-top'><b>⚽ Centro Forebet · Top 10 Ligas de Fútbol</b><small><b>{len(hoy_partidos)} hoy</b> · {len(partidos)} en cartelera</small></div>"
-        f"<small>Poisson Bivariado + Dixon-Coles + 10,000 Simulaciones Monte Carlo</small>"
-        f"<div style='display:flex;gap:8px;flex-wrap:wrap;margin-top:8px'>"
-        f"<select id='fb-fecha' onchange='filtrarFutbol()' style='padding:6px 8px;font:inherit;font-size:13px'>"
-        f"<option value='ALL'>Todos ({len(partidos)}: Hoy + 3 días)</option>"
-        f"<option value='HOY'>Solo Hoy ({HOY} · {len(hoy_partidos)})</option></select>"
-        f"<select id='fb-liga' onchange='filtrarFutbol()' style='padding:6px 8px;font:inherit;font-size:13px'>{opts}</select>"
-        f"</div>{chips_ligas_hoy}</div>"
-        f"<h3>📊 Pronósticos Completos por Partido (Top 10 Ligas)</h3>"
-        f"{rows_cards or '<p><small>No hay partidos programados en las próximas 72 horas.</small></p>'}"
-        f"</div>"
-    )
+        chips_ligas_hoy = ""
+        if conteo_por_liga_hoy:
+            chips_ligas_hoy = "<div class='pa-chips' style='margin-top:8px'>" + "".join(
+                f"<button type='button' onclick=\"seleccionarLigaFut('{e(lg)}')\" style='font-size:11px;padding:4px 8px'>{e(lg)}: <b>{cnt}</b></button>"
+                for lg, cnt in conteo_por_liga_hoy.items()
+            ) + "</div>"
+
+        rows_cards = ""
+        for fp in partidos:
+            pr = fp.get("pred", {})
+            hm, aw = fp.get("home", {}), fp.get("away", {})
+            bajas_d = fp.get("bajas", {})
+            mom_d = fp.get("momios", {})
+
+            forma_h = "".join(f"<span class='f-b f-{r}'>{r}</span>" for r in hm.get("forma", [])) or "<span class='f-b'>-</span>"
+            forma_a = "".join(f"<span class='f-b f-{r}'>{r}</span>" for r in aw.get("forma", [])) or "<span class='f-b'>-</span>"
+            bajas_h = ", ".join(bajas_d.get("home", [])[:3]) if bajas_d.get("home") else "Sin bajas reportadas"
+            bajas_a = ", ".join(bajas_d.get("away", [])[:3]) if bajas_d.get("away") else "Sin bajas reportadas"
+            top3_txt = " · ".join(f"{sc} ({pb}%)" for sc, pb in pr.get("top3_scores", []))
+
+            st_badge = ""
+            if fp.get("estado") == "in":
+                st_badge = f"<span class='pa-chip a'>🔴 EN VIVO {e(fp.get('marcador_live', ''))}</span>"
+            elif fp.get("estado") == "post":
+                st_badge = f"<span class='pa-chip'>✅ FINAL {e(fp.get('marcador_live', ''))}</span>"
+
+            m1, mx, m2 = mom_d.get("1"), mom_d.get("X"), mom_d.get("2")
+            ov25_m, un25_m = mom_d.get("ov25"), mom_d.get("un25")
+            casa_lbl = f" ({e(mom_d.get('casa'))})" if mom_d.get("casa") else ""
+            odds_bar = ""
+            if m1 or mx or m2 or ov25_m:
+                odds_bar = (
+                    f"<div class='fb-odds-bar'>"
+                    f"<span class='pa-chip g'>💵 Cuotas{casa_lbl}: 1: <b>{m1 or '-'}</b> · X: <b>{mx or '-'}</b> · 2: <b>{m2 or '-'}</b>"
+                    + (f" · O2.5: <b>{ov25_m}</b> / U2.5: <b>{un25_m or '-'}</b>" if ov25_m else "")
+                    + "</span></div>"
+                )
+
+            tiros_h_txt = f"{hm['shots_pg']} tiros/p" if hm.get("shots_pg") is not None else "Tiros: sin desglose en fuente"
+            tiros_a_txt = f"{aw['shots_pg']} tiros/p" if aw.get("shots_pg") is not None else "Tiros: sin desglose en fuente"
+            corners_txt = " · ".join(f"{k}: {v}%" for k, v in pr.get("corners_ou", {}).items())
+            cards_txt = " · ".join(f"{k}: {v}%" for k, v in pr.get("cards_ou", {}).items())
+
+            p1, px, p2 = num(pr.get("p1")), num(pr.get("px")), num(pr.get("p2"))
+
+            rows_cards += (
+                f"<div class='pa-box fb-item' data-liga='{e(fp.get('liga', ''))}' data-hoy='{'1' if fp.get('es_hoy') else '0'}' style='padding:12px;margin:9px 0'>"
+                f"<div class='pa-row-top'><span class='pa-badge'>{e(fp.get('liga', ''))} · {e(fp.get('pais', ''))} · {e(fp.get('importancia', ''))}</span><small>{e(fp.get('time', ''))} MST</small></div>"
+                f"{st_badge}"
+                f"<div class='fb-match'>"
+                f"<div><div class='fb-team'>#{hm.get('pos', '-')} {e(hm.get('name', ''))} <span class='fb-rec'>({hm.get('record', '')} · {hm.get('ppg', 0)} PPG)</span></div><div class='fb-form'>{forma_h}</div></div>"
+                f"<div class='fb-score-box'><div class='fb-exact'>{e(pr.get('exact_score', '1-1'))}</div><div class='fb-xg'>xG {pr.get('xg_home', 0)} - {pr.get('xg_away', 0)}</div></div>"
+                f"<div style='text-align:right'><div class='fb-team'><span class='fb-rec'>({aw.get('record', '')} · {aw.get('ppg', 0)} PPG)</span> {e(aw.get('name', ''))} #{aw.get('pos', '-')}</div><div class='fb-form' style='justify-content:flex-end'>{forma_a}</div></div>"
+                f"</div>"
+                f"{odds_bar}"
+                f"<div class='fb-probs'>"
+                f"<div class='pb-it {'pb-win' if p1>=px and p1>=p2 else ''}'><span>1 (Local)</span><b>{p1}%</b></div>"
+                f"<div class='pb-it {'pb-win' if px>p1 and px>p2 else ''}'><span>X (Empate)</span><b>{px}%</b></div>"
+                f"<div class='pb-it {'pb-win' if p2>p1 and p2>=px else ''}'><span>2 (Visita)</span><b>{p2}%</b></div>"
+                f"<div class='pb-it pb-pick'><span>Pick 1X2</span><b>{e(pr.get('pick_1x2', ''))} ({pr.get('prob_pick', 0)}%)</b></div>"
+                f"</div>"
+                f"<div class='fb-mkts'>"
+                f"<span><b>{e(pr.get('pick_ou', ''))}</b> ({pr.get('prob_ou', 0)}%)</span>"
+                f"<span>BTTS: <b>{e(pr.get('pick_btts', ''))}</b> ({pr.get('btts_yes', 0)}%)</span>"
+                f"<span>DNB: <b>1 ({pr.get('dnb_1', 0)}%)</b> / <b>2 ({pr.get('dnb_2', 0)}%)</b></span>"
+                f"</div>"
+                f"<details style='margin-top:8px;padding:8px!important;box-shadow:none!important'><summary><small style='color:var(--pa-cyan)!important;font-weight:600'>Ver mercados completos (Goles 0.5–4.5, 1T/2T, Córners 7.5–11.5, Tarjetas, Bajas)</small></summary>"
+                f"<div class='fb-grid'>"
+                f"<div><b>{e(hm.get('name', ''))} (Local)</b><br>Casa: {hm.get('home_gf', 0)} GF / {hm.get('home_ga', 0)} GC · Portería cero: {hm.get('cs_pct', 0)}% · Over 2.5: {hm.get('ov25_pct', 0)}% · BTTS: {hm.get('btts_pct', 0)}% · {tiros_h_txt}<br>Descanso: {hm.get('descanso_dias') or 'N/D'} días · <span class='pa-warn'>Bajas: {e(bajas_h)}</span></div>"
+                f"<div><b>{e(aw.get('name', ''))} (Visita)</b><br>Visita: {aw.get('away_gf', 0)} GF / {aw.get('away_ga', 0)} GC · Portería cero: {aw.get('cs_pct', 0)}% · Over 2.5: {aw.get('ov25_pct', 0)}% · BTTS: {aw.get('btts_pct', 0)}% · {tiros_a_txt}<br>Descanso: {aw.get('descanso_dias') or 'N/D'} días · <span class='pa-warn'>Bajas: {e(bajas_a)}</span></div>"
+                f"</div>"
+                f"<div style='margin-top:6px;line-height:1.6'><small>"
+                f"<b>Marcadores exactos:</b> {top3_txt}<br>"
+                f"<b>Goles totales:</b> O0.5 {pr.get('ov05', 0)}% · O1.5 {pr.get('ov15', 0)}% · O2.5 {pr.get('ov25', 0)}% · O3.5 {pr.get('ov35', 0)}% · O4.5 {pr.get('ov45', 0)}%<br>"
+                f"<b>Goles equipo & Mitades:</b> Local O0.5 ({pr.get('h_ov05', 0)}%) / O1.5 ({pr.get('h_ov15', 0)}%) · Visita O0.5 ({pr.get('a_ov05', 0)}%) / O1.5 ({pr.get('a_ov15', 0)}%) · 1T O0.5 ({pr.get('ht_ov05', 0)}%) / O1.5 ({pr.get('ht_ov15', 0)}%) · 2T O0.5 ({pr.get('sh_ov05', 0)}%)<br>"
+                f"<b>Córners (est. {pr.get('corners_tot', 0)}):</b> {corners_txt} · 1T O4.5 ({pr.get('corners_ht_ov45', 0)}%) · Más córners: {e(pr.get('more_corners', ''))}<br>"
+                f"<b>Tarjetas (est. {pr.get('cards_tot', 0)}):</b> {cards_txt}"
+                f"</small></div></details></div>"
+            )
+
+        return (
+            f"<div data-sec='fut' style='margin-top:12px'>"
+            f"<div class='pa-box' style='padding:12px;margin-bottom:10px'>"
+            f"<div class='pa-row-top'><b>⚽ Centro Forebet · Top 10 Ligas de Fútbol</b><small><b>{len(hoy_partidos)} hoy</b> · {len(partidos)} en cartelera</small></div>"
+            f"<small>Poisson Bivariado + Dixon-Coles + 10,000 Simulaciones Monte Carlo</small>"
+            f"<div style='display:flex;gap:8px;flex-wrap:wrap;margin-top:8px'>"
+            f"<select id='fb-fecha' onchange='filtrarFutbol()' style='padding:6px 8px;font:inherit;font-size:13px'>"
+            f"<option value='ALL'>Todos ({len(partidos)}: Hoy + 3 días)</option>"
+            f"<option value='HOY'>Solo Hoy ({HOY} · {len(hoy_partidos)})</option></select>"
+            f"<select id='fb-liga' onchange='filtrarFutbol()' style='padding:6px 8px;font:inherit;font-size:13px'>{opts}</select>"
+            f"</div>{chips_ligas_hoy}</div>"
+            f"<h3>📊 Pronósticos Completos por Partido (Top 10 Ligas)</h3>"
+            f"{rows_cards or '<p><small>No hay partidos programados en las próximas 72 horas.</small></p>'}"
+            f"</div>"
+        )
+    except Exception as ex:
+        print("aviso render_forebet_html:", ex)
+        traceback.print_exc()
+        return ""
 
 
 def render_historial_html(resumen_hist):
@@ -910,9 +939,10 @@ def main():
     forebet_data = {"partidos": [], "top10": [], "ligas": []}
     if actualizar_y_analizar_top10_futbol is not None:
         try:
-            forebet_data = actualizar_y_analizar_top10_futbol(completo)
+            forebet_data = actualizar_y_analizar_top10_futbol(completo) or forebet_data
         except Exception as ex:
             print("aviso futbol_forebet:", ex)
+            traceback.print_exc()
 
     eq = completo["leagues"]
     with open("sitio/data.json", encoding="utf-8") as f:
@@ -932,7 +962,13 @@ def main():
                     i["out"] = rep.get(i["name"], "").lower() in ("out", "injured reserve")
         d["next"] = [g for g in d["next"] if g["time"][:5] == HOY]
 
-    picks_jugadores_us = ejecutar_simulacion_proplab(eq, jug, les_por_liga) if ejecutar_simulacion_proplab else []
+    picks_jugadores_us = []
+    if ejecutar_simulacion_proplab is not None:
+        try:
+            picks_jugadores_us = ejecutar_simulacion_proplab(eq, jug, les_por_liga) or []
+        except Exception as ex:
+            print("aviso motor_simulacion:", ex)
+            traceback.print_exc()
 
     cuerpo, todos, picks_equipos_us = "", [], []
     for liga, d in eq.items():
@@ -943,12 +979,16 @@ def main():
         ev = momios(liga)
         cards = []
         for g in d["next"]:
-            res_t = tarjeta(liga, g, d["teams"], les, tar, ev)
+            try:
+                res_t = tarjeta(liga, g, d["teams"], les, tar, ev)
+            except Exception as ex:
+                print("aviso tarjeta:", liga, ex)
+                res_t = None
             if res_t:
                 prob_g, html_g, pk_eq = res_t
                 cards.append((prob_g, html_g))
                 if pk_eq:
-                    pk_eq["hora"] = g["time"][6:] + " MST"
+                    pk_eq["hora"] = g.get("time", "")[6:] + " MST"
                     pk_eq["es_hoy"] = True
                     picks_equipos_us.append(pk_eq)
         todos += cards
@@ -960,51 +1000,72 @@ def main():
         json.dump(completo, f, ensure_ascii=False)
 
     picks_futbol_uni = []
-    for fp in forebet_data.get("partidos", []):
-        if fp.get("estado") == "post" or fp.get("confianza") == "Sin valor suficiente":
-            continue
-        picks_futbol_uni.append({
-            "deporte": "Fútbol",
-            "liga": fp["liga"],
-            "tipo": "Equipo",
-            "lado_ou": fp.get("lado_ou", "SIDE"),
-            "partido": f"{fp['home']['name']} vs {fp['away']['name']}",
-            "hora": fp["time"] + " MST",
-            "es_hoy": fp["es_hoy"],
-            "mercado": "1X2 / Goles / BTTS",
-            "seleccion": fp["mejor_apuesta"],
-            "linea": "2.5" if "2.5" in fp["mejor_apuesta"] else "Principal",
-            "cuota_dec": fp.get("mejor_momio"),
-            "es_real": bool(fp.get("es_momio_real")),
-            "cuota_justa": fp.get("cuota_justa", 1.90),
-            "prob_pct": fp["mejor_prob"],
-            "edge_pct": fp["edge"],
-            "confianza": fp["confianza"],
-            "kelly_pct": fp["kelly_pct"],
-            "riesgos": ("Bajas reportadas · " if (fp["bajas"]["home"] or fp["bajas"]["away"]) else "") + ("Sin cuota real" if not fp.get("es_momio_real") else f"Casa: {fp['momios'].get('casa', 'Mercado')}"),
-            "justificacion": f"Marcador exacto top: {fp['pred']['exact_score']} ({fp['pred']['exact_prob']}%) · xG {fp['pred']['xg_home']}-{fp['pred']['xg_away']} · 1X2: {fp['pred']['p1']}%/{fp['pred']['px']}%/{fp['pred']['p2']}%.",
-        })
+    try:
+        for fp in forebet_data.get("partidos", []):
+            if fp.get("estado") == "post" or fp.get("confianza") == "Sin valor suficiente":
+                continue
+            mejor_ap = fp.get("mejor_apuesta") or ""
+            if not mejor_ap:
+                continue
+            pr_f = fp.get("pred", {})
+            hm_f, aw_f = fp.get("home", {}), fp.get("away", {})
+            bajas_f = fp.get("bajas", {})
+            mom_f = fp.get("momios", {})
+            picks_futbol_uni.append({
+                "deporte": "Fútbol",
+                "liga": fp.get("liga", ""),
+                "tipo": "Equipo",
+                "lado_ou": fp.get("lado_ou", "SIDE"),
+                "partido": f"{hm_f.get('name', '')} vs {aw_f.get('name', '')}",
+                "hora": str(fp.get("time", "")) + " MST",
+                "es_hoy": bool(fp.get("es_hoy", True)),
+                "mercado": "1X2 / Goles / BTTS",
+                "seleccion": mejor_ap,
+                "linea": "2.5" if "2.5" in mejor_ap else "Principal",
+                "cuota_dec": fp.get("mejor_momio"),
+                "es_real": bool(fp.get("es_momio_real")),
+                "cuota_justa": num(fp.get("cuota_justa"), 1.90),
+                "prob_pct": num(fp.get("mejor_prob"), 50.0),
+                "edge_pct": num(fp.get("edge"), 0.0),
+                "confianza": fp.get("confianza") or "Confianza media",
+                "kelly_pct": num(fp.get("kelly_pct"), 0.0),
+                "riesgos": ("Bajas reportadas · " if (bajas_f.get("home") or bajas_f.get("away")) else "") + ("Sin cuota real" if not fp.get("es_momio_real") else f"Casa: {mom_f.get('casa', 'Mercado')}"),
+                "justificacion": f"Marcador exacto top: {pr_f.get('exact_score', '')} ({pr_f.get('exact_prob', 0)}%) · xG {pr_f.get('xg_home', 0)}-{pr_f.get('xg_away', 0)} · 1X2: {pr_f.get('p1', 0)}%/{pr_f.get('px', 0)}%/{pr_f.get('p2', 0)}%.",
+            })
+    except Exception as ex:
+        print("aviso picks_futbol_uni:", ex)
+        traceback.print_exc()
 
     for pk in picks_jugadores_us:
-        pk.setdefault("hora", "HOY")
-        pk.setdefault("es_hoy", True)
-        pk.setdefault("justificacion", pk.get("resumen_baja", ""))
-        pk.setdefault("cuota_justa", round(100.0 / max(5.0, float(pk.get("prob_pct", 50.0))), 2))
+        if isinstance(pk, dict):
+            pk.setdefault("hora", "HOY")
+            pk.setdefault("es_hoy", True)
+            if not pk.get("justificacion"):
+                pk["justificacion"] = pk.get("resumen_baja", "")
+            if pk.get("cuota_justa") is None:
+                pk["cuota_justa"] = round(100.0 / max(5.0, num(pk.get("prob_pct"), 50.0)), 2)
 
-    todos_picks_unificados = picks_futbol_uni + picks_jugadores_us + picks_equipos_us
+    todos_picks_unificados = [
+        p for p in (picks_futbol_uni + picks_jugadores_us + picks_equipos_us) if isinstance(p, dict)
+    ]
     todos_picks_unificados.sort(
         key=lambda x: (
             1 if x.get("confianza") == "Alta confianza" else 0,
-            1 if (x.get("es_real", True) and x.get("cuota_dec")) else 0,
-            x.get("edge_pct", 0) + (x.get("prob_pct", 50) - 50) * 0.5,
+            1 if (x.get("es_real", True) and num(x.get("cuota_dec"), 0.0) > 1.0) else 0,
+            num(x.get("edge_pct"), 0.0) + (num(x.get("prob_pct"), 50.0) - 50.0) * 0.5,
         ),
         reverse=True,
     )
 
-    resumen_hist = _actualizar_y_guardar_historial(todos_picks_unificados, eq, jug)
+    try:
+        resumen_hist = _actualizar_y_guardar_historial(todos_picks_unificados, eq, jug)
+    except Exception as ex:
+        print("aviso historial:", ex)
+        traceback.print_exc()
+        resumen_hist = {"registros": [], "n_eval": 0, "n_pend": 0, "win_rate": None, "roi": None, "por_deporte": {}}
 
     n_alta = sum(1 for x in todos_picks_unificados if x.get("confianza") == "Alta confianza")
-    n_reales = sum(1 for x in todos_picks_unificados if (x.get("es_real", True) and x.get("cuota_dec")))
+    n_reales = sum(1 for x in todos_picks_unificados if (x.get("es_real", True) and num(x.get("cuota_dec"), 0.0) > 1.0))
     roi_hdr = f"{resumen_hist['roi']:+.1f}%" if resumen_hist.get("roi") is not None else "0 eval."
     wr_hdr = f"{resumen_hist['win_rate']}%" if resumen_hist.get("win_rate") is not None else "0 eval."
 
