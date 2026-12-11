@@ -277,7 +277,7 @@ def tarjeta(liga, g, T, les, tar, eventos):
                 f"<li><b>{e(j.get('nombre', ''))}:</b> {e(j.get('resumen', ''))}"
                 + (f" <span class='pa-warn'>({e(' '.join(j['rumbo']))})</span>" if j.get("rumbo") else "")
                 + "</li>"
-                for j in sim["jugadores_impacto"][:6]
+                for j in sim["jugadores_impacto"][:6] if isinstance(j, dict)
             )
             bloque_sim += f"<div style='margin-top:8px'><b>Impacto por bajas y rotación de jugadores:</b><ul class='pa-list'>{items_imp}</ul></div>"
 
@@ -325,7 +325,7 @@ def tarjeta(liga, g, T, les, tar, eventos):
                 "justificacion": f"Marcador proyectado {marcador_texto}. {porque}",
             }
 
-    hora_txt = g.get("time", "")[6:]
+    hora_txt = str(g.get("time", ""))[6:]
     html_card = (
         f"<details data-l='{liga}' data-sec='us' class='pa-card'><summary>"
         f"<div class='pa-row-top'><span class='pa-badge'>{liga} · {e(hora_txt)} MST</span>"
@@ -360,31 +360,45 @@ def _actualizar_y_guardar_historial(picks_hoy, eq_data, jug_data):
     existentes = {r["id"]: r for r in registros if isinstance(r, dict) and "id" in r}
 
     resultados_eq = {}
-    for lg, d in eq_data.items():
-        for ab, t in d.get("teams", {}).items():
-            for j in t.get("log", [])[:5]:
-                if j.get("home"):
-                    opp_name = d["teams"].get(j["opp"], {}).get("name", j["opp"])
-                    clave_p = f"{t['name'].lower()}|{opp_name.lower()}|{j['d']}"
-                    resultados_eq[clave_p] = (int(j["f"]), int(j["a"]), t["name"], opp_name)
+    if isinstance(eq_data, dict):
+        for lg, d in eq_data.items():
+            if not isinstance(d, dict) or not isinstance(d.get("teams"), dict):
+                continue
+            teams_d = d["teams"]
+            for ab, t in teams_d.items():
+                if not isinstance(t, dict):
+                    continue
+                for j in t.get("log", [])[:5]:
+                    if isinstance(j, dict) and j.get("home"):
+                        opp_obj = teams_d.get(j.get("opp"))
+                        opp_name = opp_obj.get("name", j.get("opp", "")) if isinstance(opp_obj, dict) else str(j.get("opp", ""))
+                        clave_p = f"{str(t.get('name', '')).lower()}|{str(opp_name).lower()}|{j.get('d', '')}"
+                        resultados_eq[clave_p] = (int(num(j.get("f"))), int(num(j.get("a"))), t.get("name", ""), opp_name)
 
     resultados_jug = {}
-    for lg, plist in jug_data.items():
-        for p in plist:
-            for j in p.get("log", [])[:3]:
-                resultados_jug[(p["name"].lower(), j.get("d", ""))] = j
+    if isinstance(jug_data, dict):
+        for lg, plist in jug_data.items():
+            if not isinstance(plist, list):
+                continue
+            for p in plist:
+                if not isinstance(p, dict):
+                    continue
+                pname = str(p.get("name", "")).lower()
+                for j in p.get("log", [])[:3]:
+                    if isinstance(j, dict):
+                        resultados_jug[(pname, j.get("d", ""))] = j
 
     for r in registros:
-        if r.get("estado") != "PENDIENTE":
+        if not isinstance(r, dict) or r.get("estado") != "PENDIENTE":
             continue
         fecha_r = r.get("fecha", "")
         if not fecha_r or fecha_r >= HOY_ISO:
             continue
 
         if r.get("tipo") == "Jugador" and r.get("jugador"):
-            jlog = resultados_jug.get((r["jugador"].lower(), fecha_r))
+            jlog = resultados_jug.get((str(r["jugador"]).lower(), fecha_r))
             m_key = str(r.get("mercado", "")).lower()
-            if jlog and m_key in jlog and jlog[m_key] is not None:
+            if isinstance(jlog, dict) and m_key in jlog and jlog[m_key] is not None:
                 val_real = num(jlog[m_key], 0.0)
                 linea = num(r.get("linea"), 0.0)
                 if val_real == linea:
@@ -422,7 +436,7 @@ def _actualizar_y_guardar_historial(picks_hoy, eq_data, jug_data):
                     break
 
     for pk in picks_hoy:
-        if pk.get("confianza") not in ("Alta confianza", "Confianza media"):
+        if not isinstance(pk, dict) or pk.get("confianza") not in ("Alta confianza", "Confianza media"):
             continue
         pid = f"{HOY_ISO}|{pk.get('deporte', '')}|{pk.get('partido', '')}|{pk.get('seleccion', '')}"
         if pid not in existentes:
@@ -459,10 +473,10 @@ def _actualizar_y_guardar_historial(picks_hoy, eq_data, jug_data):
     except Exception as ex:
         print("aviso guardar historial:", ex)
 
-    evaluados = [r for r in registros if r.get("estado") in ("ACERTADO", "FALLADO")]
+    evaluados = [r for r in registros if isinstance(r, dict) and r.get("estado") in ("ACERTADO", "FALLADO")]
     acertados = [r for r in evaluados if r.get("estado") == "ACERTADO"]
-    anulados = [r for r in registros if r.get("estado") == "ANULADO"]
-    pendientes = [r for r in registros if r.get("estado") == "PENDIENTE"]
+    anulados = [r for r in registros if isinstance(r, dict) and r.get("estado") == "ANULADO"]
+    pendientes = [r for r in registros if isinstance(r, dict) and r.get("estado") == "PENDIENTE"]
 
     n_eval = len(evaluados)
     win_rate = round((len(acertados) / n_eval) * 100.0, 1) if n_eval else None
@@ -944,23 +958,29 @@ def main():
             print("aviso futbol_forebet:", ex)
             traceback.print_exc()
 
-    eq = completo["leagues"]
+    eq = completo.get("leagues", {})
     with open("sitio/data.json", encoding="utf-8") as f:
         jug = json.load(f)
 
     les_por_liga = {}
     for liga, d in eq.items():
+        if not isinstance(d, dict):
+            continue
         les = lesiones(USA[liga][0]) if liga in USA else None
         les_por_liga[liga] = les
-        if les:
+        plist_liga = jug.get(liga) if isinstance(jug, dict) else None
+        if les and isinstance(plist_liga, list):
             rep = {n: s for v in les.values() for n, s in v}
-            for p in jug.get(liga, []):
-                if p["name"] in rep:
+            for p in plist_liga:
+                if not isinstance(p, dict):
+                    continue
+                if p.get("name") in rep:
                     p["inj"] = rep[p["name"]]
-            for p in jug.get(liga, []):
                 for i in p.get("imp", []):
-                    i["out"] = rep.get(i["name"], "").lower() in ("out", "injured reserve")
-        d["next"] = [g for g in d["next"] if g["time"][:5] == HOY]
+                    if isinstance(i, dict):
+                        i["out"] = rep.get(i.get("name"), "").lower() in ("out", "injured reserve")
+        if isinstance(d.get("next"), list):
+            d["next"] = [g for g in d["next"] if isinstance(g, dict) and str(g.get("time", ""))[:5] == HOY]
 
     picks_jugadores_us = []
     if ejecutar_simulacion_proplab is not None:
@@ -972,13 +992,13 @@ def main():
 
     cuerpo, todos, picks_equipos_us = "", [], []
     for liga, d in eq.items():
-        if liga in TOP10_FUT_NOMBRES:
+        if not isinstance(d, dict) or liga in TOP10_FUT_NOMBRES:
             continue
         les = les_por_liga.get(liga)
         tar = tarjetas(FUT[liga]) if liga in FUT else {}
         ev = momios(liga)
         cards = []
-        for g in d["next"]:
+        for g in d.get("next", []):
             try:
                 res_t = tarjeta(liga, g, d["teams"], les, tar, ev)
             except Exception as ex:
@@ -988,7 +1008,7 @@ def main():
                 prob_g, html_g, pk_eq = res_t
                 cards.append((prob_g, html_g))
                 if pk_eq:
-                    pk_eq["hora"] = g.get("time", "")[6:] + " MST"
+                    pk_eq["hora"] = str(g.get("time", ""))[6:] + " MST"
                     pk_eq["es_hoy"] = True
                     picks_equipos_us.append(pk_eq)
         todos += cards
