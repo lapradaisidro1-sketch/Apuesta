@@ -95,9 +95,59 @@ def lesiones(ruta):
         return {}
 
 
+def _momios_espn(liga):
+    ruta = USA[liga][0]
+    fecha_espn = AHORA_MST.strftime("%Y%m%d")
+    eventos_norm = []
+    try:
+        d = bajar(f"{API_ESPN.format(ruta)}/scoreboard?dates={fecha_espn}")
+        for ev in d.get("events", []):
+            comp = (ev.get("competitions") or [{}])[0]
+            comps = comp.get("competitors", [])
+            home_c = next((x for x in comps if x.get("homeAway") == "home"), {})
+            away_c = next((x for x in comps if x.get("homeAway") == "away"), {})
+            h_name = home_c.get("team", {}).get("displayName", "")
+            a_name = away_c.get("team", {}).get("displayName", "")
+            odds_list = comp.get("odds") or []
+            if not h_name or not a_name or not odds_list:
+                continue
+            od = odds_list[0]
+            prov = od.get("provider", {}).get("name", "ESPN BET")
+            h_ml = od.get("homeTeamOdds", {}).get("moneyLine")
+            a_ml = od.get("awayTeamOdds", {}).get("moneyLine")
+            ou = od.get("overUnder")
+            ou_price = od.get("overOdds") or -110
+            mkts = []
+            if h_ml is not None and a_ml is not None:
+                mkts.append({
+                    "key": "h2h",
+                    "outcomes": [
+                        {"side": "home", "price": float(h_ml)},
+                        {"side": "away", "price": float(a_ml)},
+                    ],
+                })
+            if ou is not None:
+                mkts.append({
+                    "key": "totals",
+                    "outcomes": [
+                        {"name": "Over", "point": float(ou), "price": float(ou_price)},
+                    ],
+                })
+            if mkts:
+                eventos_norm.append({
+                    "commence_time": ev.get("date", ""),
+                    "home_team": h_name,
+                    "away_team": a_name,
+                    "bookmakers": [{"key": "espn", "title": prov, "markets": mkts}],
+                })
+    except Exception as ex:
+        print("aviso momios espn", liga, repr(ex))
+    return eventos_norm
+
+
 def momios(liga):
     clave = os.environ.get("PROPLINE_API_KEY", "").strip()
-    if not clave or liga not in CLAVES_ODDS:
+    if liga not in CLAVES_ODDS:
         return []
 
     ahora = time.time()
@@ -107,40 +157,41 @@ def momios(liga):
             with open(CACHE_ODDS_PATH, encoding="utf-8") as f:
                 cache = json.load(f)
             entry = cache.get(liga)
-            if isinstance(entry, dict) and (ahora - entry.get("ts", 0)) < 1500 and isinstance(entry.get("data"), list):
+            if isinstance(entry, dict) and (ahora - entry.get("ts", 0)) < 1500 and isinstance(entry.get("data"), list) and entry["data"]:
                 return entry["data"]
     except Exception:
         cache = {}
 
-    def pedir(url):
-        for intento in range(2):
-            req = urllib.request.Request(url, headers={"X-API-Key": clave, "User-Agent": "Mozilla/5.0"})
-            try:
-                with urllib.request.urlopen(req, timeout=35) as r:
-                    rem = r.headers.get("X-Daily-Remaining") or r.headers.get("RateLimit-Remaining")
-                    if rem is not None:
-                        print(f"[PropLine {liga}] Cuota restante: {rem}")
-                    return json.load(r)
-            except urllib.error.HTTPError as err:
-                if err.code == 429 and intento == 0:
-                    espera = min(int(err.headers.get("Retry-After", 3)), 6)
-                    time.sleep(max(1, espera))
-                    continue
-                raise
+    data = []
+    if clave:
+        try:
+            time.sleep(0.45)
+            req = urllib.request.Request(
+                f"{BASE_ODDS}/{CLAVES_ODDS[liga]}/odds?markets=h2h,totals",
+                headers={"X-API-Key": clave, "User-Agent": "Mozilla/5.0"},
+            )
+            with urllib.request.urlopen(req, timeout=30) as r:
+                rem = r.headers.get("X-Daily-Remaining") or r.headers.get("RateLimit-Remaining")
+                if rem is not None:
+                    print(f"[PropLine {liga}] Cuota restante: {rem}")
+                res = json.load(r)
+                if isinstance(res, list) and res:
+                    data = res
+        except Exception as ex:
+            print("aviso PropLine (usando respaldo ESPN):", liga, repr(ex))
 
-    try:
-        time.sleep(0.45)
-        data = pedir(f"{BASE_ODDS}/{CLAVES_ODDS[liga]}/odds?markets=h2h,totals")
-        if isinstance(data, list) and data:
+    if not data:
+        data = _momios_espn(liga)
+
+    if data:
+        try:
             cache[liga] = {"ts": ahora, "data": data}
             os.makedirs(os.path.dirname(CACHE_ODDS_PATH), exist_ok=True)
             with open(CACHE_ODDS_PATH, "w", encoding="utf-8") as f:
                 json.dump(cache, f, ensure_ascii=False)
-        return data if isinstance(data, list) else []
-    except Exception as ex:
-        print("aviso momios", liga, repr(ex))
-        old = cache.get(liga, {}).get("data")
-        return old if isinstance(old, list) else []
+        except Exception:
+            pass
+    return data
 
 
 def palabras(n):
@@ -170,7 +221,8 @@ def comparar_momios(liga, g, h, a, x, y, pl, pv, eventos):
             if m.get("suspended_at") or m.get("line_type", "main") != "main" or m.get("team"):
                 continue
             for o in m.get("outcomes", []):
-                precio, punto = o.get("price"), o.get("point")
+                precio = num(o.get("price"), 0)
+                punto = o.get("point")
                 if not precio:
                     continue
                 if m["key"] == "h2h" and o.get("side") == lado and ml_precio is None:
@@ -179,13 +231,14 @@ def comparar_momios(liga, g, h, a, x, y, pl, pv, eventos):
                     ml_precio = precio
                     chips.append(f"ML {precio:+.0f} ({c['title']})")
                     res.append(f"Ganador ({e(c['title'])}): {precio:+.0f} (cuota {dec:.2f}) · Modelo {p:.0%} vs Mercado {1/dec:.0%} · EV {ev_pct:+.1f}%")
-                if m["key"] == "totals" and o.get("name") == "Over" and punto and punto % 1 == 0.5 and len(res) < 2:
+                if m["key"] == "totals" and o.get("name") == "Over" and punto and len(res) < 2:
+                    punto_f = num(punto, 0)
                     sd = 18.0 if liga == "NBA" else 13.5
-                    po = (0.5 - 0.5 * math.erf((punto - x - y) / (sd * math.sqrt(2)))) if USA[liga][2] > 0 else mas(x + y, punto)
+                    po = (0.5 - 0.5 * math.erf((punto_f - x - y) / (sd * math.sqrt(2)))) if USA[liga][2] > 0 else mas(x + y, punto_f)
                     dec = 1 + (precio / 100 if precio > 0 else 100 / -precio)
                     ev_pct = (po * dec - 1) * 100
-                    chips.append(f"O {punto} ({precio:+.0f})")
-                    res.append(f"Over {punto} ({e(c['title'])}): {precio:+.0f} (cuota {dec:.2f}) · Modelo {po:.0%} vs Mercado {1/dec:.0%} · EV {ev_pct:+.1f}%")
+                    chips.append(f"O {punto_f} ({precio:+.0f})")
+                    res.append(f"Over {punto_f} ({e(c['title'])}): {precio:+.0f} (cuota {dec:.2f}) · Modelo {po:.0%} vs Mercado {1/dec:.0%} · EV {ev_pct:+.1f}%")
 
     return (" · ".join(chips) if chips else None), ml_precio, ("<br>".join(res) if res else "Sin líneas principales disponibles.")
 
