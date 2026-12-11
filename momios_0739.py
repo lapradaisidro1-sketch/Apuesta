@@ -53,9 +53,38 @@ def lineas(evento, mapa):
                     pares.setdefault((limpio(o["description"]), o["point"]), {})[lado] = o.get("price")
             for (jugador, punto), p in pares.items():
                 if all(isinstance(p.get(k), (int, float)) and abs(p[k]) >= 100 for k in ("over", "under")):
-                    salida.setdefault((jugador, mapa[m["key"]]), {"line": punto, "over": round(p["over"]),
-                                      "under": round(p["under"]), "book": casa.get("title", llave)})
+                    k = (jugador, mapa[m["key"]])
+                    nom = casa.get("title", llave)
+                    e = salida.setdefault(k, {"line": punto, "over": round(p["over"]), "under": round(p["under"]),
+                                              "book": nom, "books": []})
+                    e["books"].append({"book": nom, "line": punto, "over": round(p["over"]), "under": round(p["under"])})
     return salida
+
+
+def movimiento(datos):
+    """Compara con la apertura del dia (datos/lineas.json, que el flujo guarda en el repo)."""
+    ruta = "datos/lineas.json"
+    try:
+        with open(ruta, encoding="utf-8") as f:
+            ant = json.load(f)
+    except Exception:
+        ant = {}
+    hoy = dt.datetime.now(ZONA).strftime("%Y-%m-%d")
+    nuevo = {}
+    for liga in LIGAS:
+        for p in datos.get(liga, []):
+            for x in p["props"]:
+                if "book" not in x:
+                    continue
+                k = f"{liga}|{p['id']}|{x['m']}"
+                a = ant.get(k)
+                ap = a if a and a["d"] == hoy else {"d": hoy, "line": x["line"], "over": x["over"], "under": x["under"]}
+                nuevo[k] = ap
+                if (ap["line"], ap["over"], ap["under"]) != (x["line"], x["over"], x["under"]):
+                    x["mov"] = {"line": ap["line"], "over": ap["over"], "under": ap["under"]}
+    os.makedirs("datos", exist_ok=True)
+    with open(ruta, "w", encoding="utf-8") as f:
+        json.dump(nuevo, f, separators=(",", ":"))
 
 
 def main():
@@ -99,6 +128,7 @@ def main():
     if total:
         hora = dt.datetime.now(ZONA).strftime("%H:%M")
         datos["momios"] = f"{total} líneas con momio real, tomadas a las {hora}. El resto es supuesto."
+    movimiento(datos)
     with open("sitio/data.json", "w", encoding="utf-8") as f:
         json.dump(datos, f, ensure_ascii=False, separators=(",", ":"))
     with open("sitio/index.html", encoding="utf-8") as f:

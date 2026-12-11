@@ -18,6 +18,24 @@ def num(x):
         return 0
 
 
+def impacto(df, actual, u, mercados):
+    """Como rinde el jugador cuando falta uno de sus 3 companeros clave (temporada actual)."""
+    try:
+        eq = df[(df.team == u.team) & df.cur & (df.pid != u.pid)]
+        t = eq.groupby("pid").agg(nombre=("name", "first"), mi=("min", "mean"), vo=("vol", "mean"), n=("date", "count"))
+        t = t[t.n >= 5].assign(k=lambda x: x.mi if x.mi.max() > 0 else x.vo).nlargest(3, "k")
+        res = []
+        for pid, r in t.iterrows():
+            fechas = set(eq[eq.pid == pid].date)
+            con, sin = actual[actual.date.isin(fechas)], actual[~actual.date.isin(fechas)]
+            if len(con) >= 3 and len(sin) >= 3:
+                res.append({"name": r.nombre, "n": int(len(sin)),
+                            "d": {m: [round(float(con[m].mean()), 1), round(float(sin[m].mean()), 1)] for m in mercados}})
+        return res
+    except Exception:
+        return []
+
+
 def armar(df, mercados, proximos, filtro):
     """df: una fila por jugador y partido con name,pid,pos,team,opp,home,date,cur,min,vol y mercados."""
     df = df.sort_values("date", ascending=False)
@@ -51,7 +69,8 @@ def armar(df, mercados, proximos, filtro):
         cols = ["date", "opp", "home", "cur", "min", "vol"] + mercados
         jugadores.append({"id": str(pid), "name": u["name"], "pos": pos, "team": u.team, "opp": rival,
                           "home": sig["home"], "time": sig["time"], "props": props, "dvp": dvp,
-                          "log": log[cols].to_dict("records")})
+                          "log": log[cols].to_dict("records"),
+                          "imp": impacto(df, actual, u, mercados)})
     return jugadores
 
 

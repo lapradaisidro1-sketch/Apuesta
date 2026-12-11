@@ -301,6 +301,9 @@ def main():
             for p in jug.get(liga, []):
                 if p["name"] in rep:
                     p["inj"] = rep[p["name"]]
+            for p in jug.get(liga, []):
+                for i in p.get("imp", []):
+                    i["out"] = rep.get(i["name"], "").lower() in ("out", "injured reserve")
         ev = momios(liga)
         cards = [c for g in d["next"] if g["time"][:5] == HOY and (c := tarjeta(liga, g, d["teams"], les, tar, ev))]
         todos += cards
