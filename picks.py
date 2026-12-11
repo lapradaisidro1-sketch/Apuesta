@@ -1,6 +1,7 @@
-"""Va al final: crea sitio/picks.html, agrega el análisis relatado, simulación 10k y marca lesionados."""
-import json, math, html, os, unicodedata, urllib.request, datetime as dt
+"""Va al final: crea sitio/picks.html, agrega el análisis relatado, simulación 10k y estética PropAnalytix."""
+import json, math, html, os, sys, unicodedata, urllib.request, datetime as dt
 
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 try:
     from motor_simulacion import ejecutar_simulacion_proplab
 except ImportError:
@@ -49,7 +50,7 @@ def modelo(liga, h, a):
     g = sum(px[i] * py[k] for i in range(25) for k in range(i))
     em = sum(px[i] * py[i] for i in range(25))
     p = 1 - g - em
-    if liga == "NHL":  # no hay empate: se reparte (tiempo extra)
+    if liga == "NHL":
         g, p, em = g + em / 2, p + em / 2, 0
     return x, y, g, em, p
 
@@ -223,21 +224,20 @@ def tarjeta(liga, g, T, les, tar, eventos):
     else:
         bajas = "<br>Sin datos de lesionados: revisa las alineaciones."
 
-    # Bloque de ritmo (Pace), posesiones e impacto de bajas en jugadores clave
     bloque_sim = ""
     if sim:
         bloque_sim += (
-            f"<br><b>Marcador pronosticado (10,000 sim.): {e(marcador_texto)}</b> · "
-            f"Ritmo proyectado: {sim['pace']} posesiones · Riesgo de paliza (blowout): {sim['riesgo_blowout']}."
+            f"<div class='pa-sim-box'><b>Marcador pronosticado (10,000 sim.): {e(marcador_texto)}</b> · "
+            f"Pace: <b>{sim['pace']} pos.</b> · Blowout: <b>{sim['riesgo_blowout']} ({sim.get('blowout_pct', 0)}%)</b></div>"
         )
         if sim.get("jugadores_impacto"):
             items_imp = "".join(
                 f"<li><b>{e(j['nombre'])}:</b> {e(j['resumen'])}"
-                + (f" <i>({e(' '.join(j['rumbo']))})</i>" if j.get("rumbo") else "")
+                + (f" <span class='pa-warn'>({e(' '.join(j['rumbo']))})</span>" if j.get("rumbo") else "")
                 + "</li>"
                 for j in sim["jugadores_impacto"][:5]
             )
-            bloque_sim += f"<br><b>Impacto por bajas y cambio de rumbo en jugadores:</b><ul style='margin:6px 0;padding-left:18px'>{items_imp}</ul>"
+            bloque_sim += f"<div style='margin-top:8px'><b>Impacto por bajas y cambio de rumbo en jugadores:</b><ul class='pa-list'>{items_imp}</ul></div>"
 
     g["pick"] = {
         "quien": quien,
@@ -275,53 +275,206 @@ def tarjeta(liga, g, T, les, tar, eventos):
             extra += (f"Tarjetas esperadas: {m:.1f} · Más de 4.5: {mas(m, 4.5):.0%}<br>"
                       f"Partidos recientes con roja: {media([r for _, r in k]):.0%}")
     extra += comparar(liga, g, h, a, x, y, pl, em, pv, eventos)
-    return prob, (f"<details data-l='{liga}'><summary><small>{liga} · {e(g['time'][6:])}</small><br>{e(a['name'])} @ {e(h['name'])}<br>"
-                  f"<b>{e(marcador_texto)}</b> · Ganador: <b>{e(quien)} {prob:.0%}</b> · Confianza {conf}</summary>"
-                  f"<p>{txt}{bajas}{bloque_sim}</p><p>{extra}</p></details>")
+    return prob, (
+        f"<details data-l='{liga}' class='pa-card'><summary>"
+        f"<div class='pa-row-top'><span class='pa-badge'>{liga} · {e(g['time'][6:])}</span>"
+        f"<span class='pa-grade'>{conf}</span></div>"
+        f"<div class='pa-match'>{e(a['name'])} @ {e(h['name'])}</div>"
+        f"<div class='pa-score-line'><b>{e(marcador_texto)}</b> · Ganador: <b>{e(quien)} {prob:.0%}</b></div>"
+        f"</summary><p>{txt}{bajas}</p>{bloque_sim}<p class='pa-extra'>{extra}</p></details>"
+    )
 
 
-NAV = ('<style>#nav{position:fixed;left:0;right:0;bottom:0;z-index:4;display:flex;background:#fff;border-top:1px solid #E3E8F0;'
-       'padding-bottom:env(safe-area-inset-bottom)}#nav a{flex:1;text-align:center;padding:15px 0;color:#111827;text-decoration:none;font:600 15px system-ui}'
-       'body{padding-bottom:130px!important}#fab{bottom:68px!important}#slip{bottom:118px!important}</style>'
-       '<nav id="nav"><a href="index.html">👤 Jugadores</a><a href="picks.html">⭐ Picks de hoy</a><a href="equipos.html">🛡️ Equipos</a></nav>')
+PA_THEME_CSS = """
+<style id="pa-style">
+:root{
+  --pa-bg:#090D16;--pa-card:#131B2E;--pa-card2:#182238;--pa-border:#23304A;
+  --pa-text:#F1F5F9;--pa-muted:#94A3B8;--pa-green:#10B981;--pa-green-bg:#064E3B;
+  --pa-red:#F43F5E;--pa-cyan:#38BDF8;--pa-amber:#F59E0B;--pa-amber-bg:#451A03;
+}
+body.pa-light{
+  --pa-bg:#F5F7FB;--pa-card:#FFFFFF;--pa-card2:#EEF2F7;--pa-border:#DCE3EE;
+  --pa-text:#0F172A;--pa-muted:#475569;--pa-green:#0A8F4E;--pa-green-bg:#DCFCE7;
+  --pa-red:#D13438;--pa-cyan:#0284C7;--pa-amber:#B45309;--pa-amber-bg:#FEF3C7;
+}
+body{background:var(--pa-bg)!important;color:var(--pa-text)!important;padding-bottom:135px!important}
+.card,details,.pa-card,.pa-box{background:var(--pa-card)!important;border:1px solid var(--pa-border)!important;color:var(--pa-text)!important;border-radius:16px!important;box-shadow:0 6px 20px rgba(0,0,0,.22)!important}
+button,select,input{background:var(--pa-card2)!important;color:var(--pa-text)!important;border:1px solid var(--pa-border)!important;border-radius:10px!important}
+button.on{background:var(--pa-green)!important;color:#04130A!important;border-color:var(--pa-green)!important;font-weight:700!important}
+small,.mu{color:var(--pa-muted)!important}
+b{color:var(--pa-green)}
+.r{color:var(--pa-red)!important}
+#nav{position:fixed;left:0;right:0;bottom:0;z-index:20;display:flex;background:var(--pa-card);border-top:1px solid var(--pa-border);padding-bottom:env(safe-area-inset-bottom);backdrop-filter:blur(12px)}
+#nav a{flex:1;text-align:center;padding:13px 0;color:var(--pa-muted);text-decoration:none;font:600 13px system-ui;letter-spacing:.2px}
+#nav a.active{color:var(--pa-green)}
+#fab{bottom:70px!important;background:var(--pa-green)!important;color:#04130A!important;font-weight:700!important}
+#slip{bottom:120px!important;background:var(--pa-card)!important;border:1px solid var(--pa-border)!important;color:var(--pa-text)!important}
+.pa-topbar{display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:10px}
+.pa-brand{display:flex;align-items:center;gap:8px;font-weight:800;font-size:18px;letter-spacing:-.3px}
+.pa-dot{width:8px;height:8px;border-radius:50%;background:var(--pa-green);box-shadow:0 0 8px var(--pa-green)}
+.pa-kpis{display:grid;grid-template-columns:repeat(4,1fr);gap:6px;margin:8px 0 10px}
+.pa-kpi{background:var(--pa-card);border:1px solid var(--pa-border);border-radius:12px;padding:7px 8px;text-align:center}
+.pa-kpi span{display:block;font-size:10px;color:var(--pa-muted);text-transform:uppercase;letter-spacing:.4px}
+.pa-kpi strong{font-size:14px;color:var(--pa-text)}
+.pa-slate{display:flex;gap:6px;overflow-x:auto;padding:4px 0 8px;scrollbar-width:none}
+.pa-slate::-webkit-scrollbar{display:none}
+.pa-slate button{white-space:nowrap;font-size:12px;padding:6px 10px;border-radius:999px!important}
+.pa-splits{display:grid;grid-template-columns:repeat(5,1fr);gap:4px;margin:8px 0;background:var(--pa-card2);padding:6px;border-radius:10px;border:1px solid var(--pa-border)}
+.pa-sp{text-align:center;font-size:11px}
+.pa-sp span{display:block;color:var(--pa-muted);font-size:10px}
+.pa-sp b{font-size:12px}
+.pa-chips{display:flex;flex-wrap:wrap;gap:5px;margin:7px 0}
+.pa-chip{font-size:11px;padding:3px 8px;border-radius:7px;background:var(--pa-card2);border:1px solid var(--pa-border);color:var(--pa-text)}
+.pa-chip.g{background:var(--pa-green-bg);color:var(--pa-green);border-color:var(--pa-green);font-weight:700}
+.pa-chip.c{color:var(--pa-cyan);border-color:#1E3A5F}
+.pa-chip.a{background:var(--pa-amber-bg);color:var(--pa-amber);border-color:#78350F}
+.pa-sim-box{background:var(--pa-card2);border-left:3px solid var(--pa-cyan);padding:8px 10px;border-radius:8px;margin-top:8px;font-size:13px}
+.pa-warn{color:var(--pa-amber)}
+.pa-list{margin:6px 0;padding-left:18px;font-size:13px}
+.pa-row-top{display:flex;justify-content:space-between;align-items:center;margin-bottom:4px}
+.pa-badge{font-size:11px;color:var(--pa-cyan);font-weight:600}
+.pa-grade{font-size:11px;padding:2px 8px;border-radius:999px;background:var(--pa-green-bg);color:var(--pa-green);font-weight:700}
+.pa-match{font-size:16px;font-weight:700;margin:2px 0}
+.pa-score-line{font-size:13px;color:var(--pa-muted)}
+</style>
+"""
+
+PA_THEME_JS = """
+<script>
+function togglePaTheme(){
+  const b=document.body;
+  const light=b.classList.toggle('pa-light');
+  localStorage.setItem('proplab_theme',light?'light':'dark');
+  const btn=document.getElementById('pa-theme-btn');
+  if(btn)btn.textContent=light?'🌙 Oscuro':'☀️ Claro';
+}
+(function(){
+  if(localStorage.getItem('proplab_theme')==='light')document.body.classList.add('pa-light');
+})();
+</script>
+"""
+
+NAV = (PA_THEME_CSS +
+       '<nav id="nav"><a href="index.html">🔥 Props</a><a href="picks.html">⭐ Top Picks</a><a href="equipos.html">🛡️ Equipos</a></nav>'
+       + PA_THEME_JS)
+
 
 CORTO = r"""const HOYTX=new Intl.DateTimeFormat('es-MX',{day:'2-digit',month:'2-digit',timeZone:'America/Hermosillo'}).format(new Date());
+function paHitPct(arr,m,line,side){
+  const v=arr.filter(g=>g[m]!=null);
+  if(!v.length)return '—';
+  const ok=v.filter(g=>side==='over'?g[m]>line:g[m]<line).length;
+  return Math.round((ok/v.length)*100)+'%';
+}
+function paDvpRank(p,m){
+  const list=(typeof D!=='undefined'&&D[state.lg])?D[state.lg]:[];
+  if(!list.length||!p.dvp||!p.dvp[m])return '';
+  const map={};
+  for(const pl of list){if(pl.pos===p.pos&&pl.dvp&&pl.dvp[m])map[pl.opp]=pl.dvp[m].allowed;}
+  const vals=Object.entries(map).sort((a,b)=>b[1]-a[1]);
+  const idx=vals.findIndex(x=>x[0]===p.opp);
+  return idx>=0?`DvP #${idx+1}/${vals.length}`:'';
+}
+function paEnsureHeader(){
+  if(document.getElementById('pa-hud'))return;
+  const top=document.querySelector('header')||document.body.firstElementChild;
+  if(!top)return;
+  const hud=document.createElement('div');
+  hud.id='pa-hud';
+  const bk=localStorage.getItem('proplab_bk_mxn')||'1000';
+  hud.innerHTML=`
+    <div class="pa-topbar">
+      <div class="pa-brand"><span class="pa-dot"></span>PropLab <small style="font-size:11px;color:var(--pa-cyan)">PRO · 10K SIM</small></div>
+      <div style="display:flex;gap:6px;align-items:center">
+        <a href="picks.html" style="text-decoration:none;background:var(--pa-green-bg);color:var(--pa-green);padding:5px 10px;border-radius:9px;font-size:12px;font-weight:700">⭐ Top 10</a>
+        <button id="pa-theme-btn" onclick="togglePaTheme()" style="padding:5px 9px;font-size:12px">${localStorage.getItem('proplab_theme')==='light'?'🌙 Oscuro':'☀️ Claro'}</button>
+      </div>
+    </div>
+    <div class="pa-kpis">
+      <div class="pa-kpi"><span>Props</span><strong id="kpi-props">—</strong></div>
+      <div class="pa-kpi"><span>+EV Plays</span><strong id="kpi-ev" style="color:var(--pa-green)">—</strong></div>
+      <div class="pa-kpi"><span>Mejor Edge</span><strong id="kpi-best" style="color:var(--pa-cyan)">—</strong></div>
+      <div class="pa-kpi"><span>Bankroll</span><strong>$${bk}</strong></div>
+    </div>
+    <div class="pa-slate" id="pa-slate"></div>`;
+  top.parentNode.insertBefore(hud,top);
+}
+function paUpdateHud(list){
+  paEnsureHeader();
+  const games=new Set();
+  let evCnt=0,bestEdge=0;
+  for(const pl of list){
+    if(state.hoy&&pl.time.slice(0,5)!==HOYTX)continue;
+    const match=pl.home?`${pl.opp} @ ${pl.team}`:`${pl.team} @ ${pl.opp}`;
+    games.add(match+'|'+pl.time.slice(6));
+    for(const pr of pl.props){
+      const ed=pr.sim?pr.sim.edge:0;
+      if(ed>0)evCnt++;
+      if(ed>bestEdge)bestEdge=ed;
+    }
+  }
+  const kp=document.getElementById('kpi-props');if(kp)kp.textContent=list.length;
+  const ke=document.getElementById('kpi-ev');if(ke)ke.textContent=evCnt;
+  const kb=document.getElementById('kpi-best');if(kb)kb.textContent=bestEdge>0?'+'+bestEdge.toFixed(1)+'%':'—';
+  const sl=document.getElementById('pa-slate');
+  if(sl){
+    const cur=state.paGame||'';
+    let h=`<button class="${!cur?'on':''}" onclick="state.paGame='';render()">Todos los juegos</button>`;
+    for(const g of games){
+      const [m,hr]=g.split('|');
+      h+=`<button class="${cur===m?'on':''}" onclick="state.paGame='${m}';render()">${m} · ${hr}</button>`;
+    }
+    sl.innerHTML=h;
+  }
+}
 function corto(p,pr,side,a){
  const m=pr.m,d=p.dvp[m],l=season(p).filter(g=>g.home===p.home),u=mean(p.log.slice(0,5).map(g=>g[m]));
- const s=pr.sim?` | Sim 10k: <b>${pr.sim.proy}</b> (${pr.sim.prob}%, Edge ${pr.sim.edge>0?'+':''}${pr.sim.edge}%)`:'';
- const b=(p.sim&&p.sim.bajas_equipo&&p.sim.bajas_equipo.length)?` <span style="color:#7A5200">[${esc(p.sim.resumen_baja)}]</span>`:'';
- return `${p.inj?'<b class="r">⚠ '+esc(p.inj)+'.</b> ':''}Proyecto <b>${f1(a.proj.value)}</b> ${NAMES[m]} (línea ${pr.line})${s}. Últimos 5: ${f1(u)}. `+
- (d?`${p.opp} permite ${f1(d.allowed)} a ${p.pos} (promedio ${f1(d.avg)}). `:'')+
- (l.length?`${p.home?'En casa':'De visita'}: ${f1(mean(l.map(g=>g[m])))}. `:'')+
- (a.prob<.55?'Ventaja muy chica, cuidado.':`El modelo le da ${f1(a.prob*100)}% a ${sideTx(side).toLowerCase()}.`)+b}
+ const h2h=p.log.filter(g=>g.opp===p.opp);
+ const s=pr.sim;
+ const bk=parseFloat(localStorage.getItem('proplab_bk_mxn')||'1000')||1000;
+ const kMxn=s?Math.round((s.kelly_pct/100)*bk):0;
+ const dvpRk=paDvpRank(p,m);
+ const splits=`<div class="pa-splits">
+   <div class="pa-sp"><span>L5</span><b>${paHitPct(p.log.slice(0,5),m,pr.line,side)}</b></div>
+   <div class="pa-sp"><span>L10</span><b>${paHitPct(p.log.slice(0,10),m,pr.line,side)}</b></div>
+   <div class="pa-sp"><span>L20</span><b>${paHitPct(p.log.slice(0,20),m,pr.line,side)}</b></div>
+   <div class="pa-sp"><span>H2H</span><b>${paHitPct(h2h,m,pr.line,side)}</b></div>
+   <div class="pa-sp"><span>Temp</span><b>${paHitPct(season(p),m,pr.line,side)}</b></div>
+ </div>`;
+ const chips=s?`<div class="pa-chips">
+   <span class="pa-chip g">Grado ${s.grado}</span>
+   <span class="pa-chip c">Sim 10k: ${s.proy} (${s.prob}%)</span>
+   <span class="pa-chip">Justo: ${s.fair_odds>0?'+':''}${s.fair_odds}</span>
+   <span class="pa-chip">P10–P90: ${s.p10} / ${s.p50} / ${s.p90}</span>
+   ${s.racha>=2?`<span class="pa-chip g">🔥 Racha ${s.racha}</span>`:''}
+   <span class="pa-chip">Consist: ${s.consistencia}</span>
+   ${dvpRk?`<span class="pa-chip c">${dvpRk}</span>`:''}
+   ${kMxn>0?`<span class="pa-chip g">Kelly $${kMxn} MXN</span>`:''}
+ </div>`:'';
+ const b=(p.sim&&p.sim.bajas_equipo&&p.sim.bajas_equipo.length)?`<div class="pa-sim-box" style="margin-top:6px"><span class="pa-warn">⚡ Ajuste bajas:</span> ${esc(p.sim.resumen_baja)}</div>`:'';
+ return splits+chips+`${p.inj?'<b class="r">⚠ '+esc(p.inj)+'.</b> ':''}Proy. modelo <b>${f1(a.proj.value)}</b> ${NAMES[m]} (línea ${pr.line}). L5 prom: <b>${f1(u)}</b>. `+
+ (d?`${p.opp} permite ${f1(d.allowed)} a ${p.pos} (prom. ${f1(d.avg)}). `:'')+
+ (l.length?`${p.home?'Local':'Visita'}: ${f1(mean(l.map(g=>g[m])))}. `:'')+b}
 """
 
 
-RELATO = r"""<section class="card"><b>Análisis del modelo y simulación (10,000 escenarios)</b><p>${(()=>{
+RELATO = r"""<section class="card"><b>Análisis PropAnalytix + Simulación (10,000 escenarios)</b><p>${(()=>{
 const u=mean(p.log.slice(0,5).map(g=>g[m])),h=hit(p.log.slice(0,10),m,c.line,c.side),t=season(p).filter(g=>g.home===p.home);
-const simTxt=p.sim?`<br><b>Contexto y bajas:</b> ${esc(p.sim.resumen_baja)} (Ritmo del juego: ${p.sim.pace} pos.). `+(p.sim.cambios_rumbo&&p.sim.cambios_rumbo.length?`<b>Cambio de rumbo:</b> ${esc(p.sim.cambios_rumbo.join(' '))}`:''):'';
+const prObj=(p.props||[]).find(x=>x.m===m&&x.line===c.line);
+const s=prObj&&prObj.sim?prObj.sim:null;
+const distTxt=s?`<br><b>Distribución Monte Carlo:</b> Piso (P10) <b>${s.p10}</b> · Mediana (P50) <b>${s.p50}</b> · Techo (P90) <b>${s.p90}</b> · Momio justo <b>${s.fair_odds>0?'+':''}${s.fair_odds}</b> (Grado <b>${s.grado}</b>).`:'';
+const simTxt=p.sim?`<br><b>Contexto y bajas:</b> ${esc(p.sim.resumen_baja)} (Pace: ${p.sim.pace} pos., Blowout: ${p.sim.blowout_pct||0}%). `+(p.sim.cambios_rumbo&&p.sim.cambios_rumbo.length?`<span class="pa-warn"><b>Cambio de rumbo:</b> ${esc(p.sim.cambios_rumbo.join(' '))}</span>`:''):'';
 return `${p.inj?'<b class="r">Ojo: reporte médico: '+esc(p.inj)+'.</b> ':''}${esc(p.name)} promedia ${f1(u)} en sus últimos 5 y cumplió "${sideTx(c.side)} ${c.line}" en ${h.h} de ${h.n}. `+
 (t.length?`${p.home?'En casa':'De visita'} promedia ${f1(mean(t.map(g=>g[m])))}. `:'')+
 (d?`${p.opp} permite ${d.allowed>d.avg*1.05?'más':d.allowed<d.avg*.95?'menos':'casi lo mismo'} que el promedio a su posición. `:'')+
-`Mi proyección es ${f1(a.proj.value)}, con ${f1(a.prob*100)}% para este lado. `+
-(a.prob>=.6?'Veo argumentos a favor.':a.prob>=.5?'Ventaja mínima: yo tendría cautela.':'Yo no tomaría este lado.')+simTxt})()}</p></section>
+`Proyección base: ${f1(a.proj.value)}, probabilidad ${f1(a.prob*100)}%. `+
+(a.prob>=.6?'Ventaja estadística sólida.':a.prob>=.5?'Ventaja moderada: gestionar stake con Kelly.':'Sin ventaja clara.')+distTxt+simTxt})()}</p></section>
  """
-
-
-def claro(s):
-    for a, b in (("#0B0E14", "#F5F7FB"), ("#151A24", "#FFFFFF"), ("#232A3B", "#E3E8F0"), ("#8b95a9", "#5B6478"),
-                 ("#00E676", "#0A8F4E"), ("#FF5252", "#D13438"), ("#fff", "#111827"), ("#04130a", "#ffffff"),
-                 ("#210404", "#ffffff"), ("#3a2a00", "#FFF4D6"), ("#ffd166", "#7A5200"), ("color-scheme:dark", "color-scheme:light"),
-                 ("Prop Slip", "Mi boleto"), ("Mayor edge", "Más valor"), ("Mayor hit rate", "Más veces cumplido"),
-                 ("Edge ", "Ventaja "), (">Edge<", ">Ventaja<"), ("'L5'", "'Últimos 5'"), ("'L10'", "'Últimos 10'"),
-                 ("'L20'", "'Últimos 20'"), ("'H2H'", "'Entre ellos'")):
-        s = s.replace(a, b)
-    return s
 
 
 EQUIPOS = [
     ("function render(){", r"""const HOYTX=new Intl.DateTimeFormat('es-MX',{day:'2-digit',month:'2-digit',timeZone:'America/Hermosillo'}).format(new Date());
-const cuadro=k=>k?`<div style="margin:8px 0;padding:10px;border-radius:10px;background:#EEF8F2"><b>Marcador pronosticado: ${esc(k.marcador_texto||('Ganador: '+k.quien))} (${k.quien} ${k.prob}%)</b> · Confianza ${k.conf}${k.pace?' · Ritmo: '+k.pace+' pos.':''}<br>${esc(k.porque)}</div>`:'<div class="mu">Sin muestra para elegir ganador.</div>';
+const cuadro=k=>k?`<div class="pa-sim-box" style="margin:8px 0"><b>Marcador pronosticado: ${esc(k.marcador_texto||('Ganador: '+k.quien))} (${k.quien} ${k.prob}%)</b> · Confianza ${k.conf}${k.pace?' · Pace: '+k.pace+' pos.':''}<br>${esc(k.porque)}</div>`:'<div class="mu">Sin muestra para elegir ganador.</div>';
 function porque(t,p){const l=values(games(t.team,t.team===p.home?p.away:p.home),t.m),k=p.pick;
  let s=`Se cumplió en ${t.r.h} de ${t.r.n}; promedio ${f1(mean(l.map(x=>x.v)))} contra línea ${t.line}.`;
  if(k){const v=t.m==='total'?k.total:t.m==='team'?(t.team===p.home?k.x:k.y):null;
@@ -333,25 +486,40 @@ function render(){"""),
     ('${own?\'\':`<div class="card">Combinado', '${cuadro(p.pick)}\n ${own?\'\':`<div class="card">Combinado'),
     ('No hay partidos en los próximos días.', 'No quedan partidos de esta liga hoy. Revisa otra liga.'),
     ("D=j;\n", "D=j;for(const l of Object.values(D.leagues))l.next=l.next.filter(p=>p.time.slice(0,5)===HOYTX);\n S.lg=Object.keys(D.leagues).find(k=>D.leagues[k].next.length)||S.lg;\n"),
-    ('<div class="row" id="lg">', '<p class="mu">Partidos de hoy. El marcador y % del ganador son de simulación (10,000 escenarios); las tendencias muestran lo que ya pasó, no garantizan nada. Solo +18.</p><div class="row" id="lg">'),
+    ('<div class="row" id="lg">', '<div class="pa-topbar"><div class="pa-brand"><span class="pa-dot"></span>PropLab Equipos</div><button id="pa-theme-btn" onclick="togglePaTheme()" style="padding:5px 9px;font-size:12px">☀️ Claro</button></div><p class="mu">Partidos de hoy. Marcador y % ganador por simulación (10,000 escenarios). Solo +18.</p><div class="row" id="lg">'),
 ]
 
 
 def render_top10_html(top10):
     if not top10:
         return ""
+    control_bk = (
+        "<div class='pa-box' style='padding:10px 12px;margin:10px 0;display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap'>"
+        "<div><label for='bk-mxn'><b>Bankroll (MXN):</b></label> "
+        "<input id='bk-mxn' type='number' value='1000' min='50' step='50' oninput='actKelly()' "
+        "style='width:105px;padding:6px 8px;font:inherit;font-weight:700'></div>"
+        "<small>Kelly fraccionado 0.25x (tope 5% por pick)</small></div>"
+    )
     items = ""
     for idx, pk in enumerate(top10, 1):
-        rumbo = f"<br><small style='color:#7A5200'>⚠ {e(' '.join(pk['cambios_rumbo']))}</small>" if pk.get("cambios_rumbo") else ""
+        rumbo = f"<div class='pa-warn' style='font-size:12px;margin-top:4px'>⚠ {e(' '.join(pk['cambios_rumbo']))}</div>" if pk.get("cambios_rumbo") else ""
+        tag_real = "<span class='pa-chip g'>Momio Real</span>" if pk.get("es_real") else "<span class='pa-chip'>Ref. -110</span>"
+        racha_txt = f"<span class='pa-chip g'>🔥 Racha {pk['racha']}</span>" if pk.get("racha", 0) >= 2 else ""
         items += (
-            f"<div style='background:#fff;border:1px solid #E3E8F0;border-left:4px solid #0A8F4E;"
-            f"border-radius:12px;padding:11px;margin:8px 0'>"
-            f"<b>#{idx} {e(pk['jugador'])} ({e(pk['equipo'])}) — {e(pk['seleccion'])} ({pk['precio']:+.0f})</b><br>"
-            f"<small>{e(pk['partido'])} · Proy. Simulada: <b>{pk['proy_sim']}</b> vs Línea {pk['linea']} · "
-            f"<b>Prob: {pk['prob_pct']}% · Edge: +{pk['edge_pct']}%</b></small><br>"
-            f"<small style='color:#111827'>{e(pk['resumen_baja'])}</small>{rumbo}</div>"
+            f"<div class='pa-box' style='border-left:4px solid var(--pa-green)!important;padding:12px;margin:9px 0'>"
+            f"<div class='pa-row-top'><b>#{idx} {e(pk['jugador'])} ({e(pk['equipo'])}) — {e(pk['seleccion'])} ({pk['precio']:+d})</b>"
+            f"<span class='pa-grade'>Grado {e(pk.get('grado', 'A'))}</span></div>"
+            f"<small>{e(pk['partido'])}</small>"
+            f"<div class='pa-chips'>{tag_real}"
+            f"<span class='pa-chip c'>Sim 10k: {pk['proy_sim']} (Línea {pk['linea']})</span>"
+            f"<span class='pa-chip'>P10–P90: {pk.get('p10', '-')} / {pk.get('p50', '-')} / {pk.get('p90', '-')}</span>"
+            f"<span class='pa-chip'>Justo: {pk.get('fair_odds', -110):+d}</span>"
+            f"{racha_txt}"
+            f"<span class='pa-chip g'>Prob {pk['prob_pct']}% · Edge +{pk['edge_pct']}%</span>"
+            f"<span class='pa-chip g'>Kelly {pk['kelly_pct']}% (<span class='kelly-mxn' data-pct='{pk['kelly_pct']}'>${pk['kelly_mxn']} MXN</span>)</span></div>"
+            f"<small>{e(pk['resumen_baja'])}</small>{rumbo}</div>"
         )
-    return f"<h2>🔥 Top 10 Mejores Apuestas (Edge + Probabilidad · 10k sim.)</h2>{items}"
+    return f"<h2>🔥 Top 10 Mejores Apuestas (Edge + Probabilidad · 10k sim.)</h2>{control_bk}{items}"
 
 
 def main():
@@ -374,7 +542,6 @@ def main():
                     i["out"] = rep.get(i["name"], "").lower() in ("out", "injured reserve")
         d["next"] = [g for g in d["next"] if g["time"][:5] == HOY]
 
-    # Ejecutar simulación de 10,000 escenarios, Pace, redistribución por bajas y Top 10
     top10_sim = ejecutar_simulacion_proplab(eq, jug, les_por_liga) if ejecutar_simulacion_proplab else []
 
     cuerpo, todos = "", []
@@ -397,15 +564,27 @@ def main():
     botones = "".join(f"<button onclick=\"ver('{l}')\">{l or 'Todas'}</button> " for l in ["", *eq])
     bloque_top10 = render_top10_html(top10_sim)
 
+    script_ui = (
+        "<script>function ver(l){document.querySelectorAll('details').forEach(d=>d.hidden=l&&d.dataset.l!==l)}"
+        "function actKelly(){const inp=document.getElementById('bk-mxn');if(!inp)return;"
+        "const bk=Math.max(0,parseFloat(inp.value)||0);localStorage.setItem('proplab_bk_mxn',bk);"
+        "document.querySelectorAll('.kelly-mxn').forEach(el=>{const pct=parseFloat(el.dataset.pct)||0;"
+        "el.textContent='$'+Math.round((pct/100)*bk)+' MXN'})}"
+        "(function(){const inp=document.getElementById('bk-mxn'),sv=localStorage.getItem('proplab_bk_mxn');"
+        "if(inp&&sv){inp.value=sv}actKelly()})();"
+        "if(new Intl.DateTimeFormat('es-MX',{day:'2-digit',month:'2-digit',timeZone:'America/Hermosillo'}).format(new Date())!=='"
+        f"{HOY}')document.getElementById('viejo').textContent='⚠ Aún no se actualizan los picks de hoy.'</script>"
+    )
+
     pagina = ('<!DOCTYPE html><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">'
-              '<title>PropLab Picks</title><style>body{background:#F5F7FB;color:#111827;font:15px/1.5 system-ui;max-width:700px;margin:auto;padding:12px}'
-              'details{background:#fff;border:1px solid #E3E8F0;box-shadow:0 2px 8px #0000000d;border-radius:14px;padding:12px;margin:10px 0}summary{cursor:pointer}b{color:#0A8F4E}small{color:#5B6478}'
-              'button{font:inherit;color:#111827;background:#fff;border:1px solid #E3E8F0;border-radius:9px;padding:7px 11px;margin-bottom:6px}</style>'
-              f'<h1>Picks de hoy {HOY}</h1><p><small>Toca un partido para ver el marcador pronosticado, ritmo e impacto de bajas. Estimaciones, no garantías. Solo +18.</small></p>'
+              '<title>PropLab Picks</title><style>body{font:15px/1.5 system-ui;max-width:720px;margin:auto;padding:12px}'
+              'details{padding:12px;margin:10px 0}summary{cursor:pointer;list-style:none}'
+              'button{font:inherit;padding:7px 11px;margin-bottom:6px}</style>'
+              '<div class="pa-topbar"><div class="pa-brand"><span class="pa-dot"></span>PropLab Picks ' + HOY + '</div>'
+              '<button id="pa-theme-btn" onclick="togglePaTheme()" style="padding:5px 9px;font-size:12px">☀️ Claro</button></div>'
+              '<p><small>Toca un partido para ver marcador pronosticado, ritmo e impacto de bajas. Estimaciones, no garantías. Solo +18.</small></p>'
               f'<p id="viejo"></p>{botones}{bloque_top10}<h2>Los más probables</h2>{top or "No hay partidos pendientes hoy."}{cuerpo}'
-              "<script>function ver(l){document.querySelectorAll('details').forEach(d=>d.hidden=l&&d.dataset.l!==l)}"
-              "if(new Intl.DateTimeFormat('es-MX',{day:'2-digit',month:'2-digit',timeZone:'America/Hermosillo'}).format(new Date())!=='"
-              f"{HOY}')document.getElementById('viejo').textContent='⚠ Aún no se actualizan los picks de hoy.'</script>" + NAV)
+              + script_ui + NAV)
     with open("sitio/picks.html", "w", encoding="utf-8") as f:
         f.write(pagina)
     with open("sitio/data.json", "w", encoding="utf-8") as f:
@@ -414,20 +593,21 @@ def main():
         s = f.read()
     marca = '<section class="card"><b>Defensa vs. posición</b>'
     s = s.replace(marca, RELATO + marca, 1)
-    s = s.replace('<span id="leagues"', '<a href="picks.html" style="color:var(--g)">Picks ★</a><span id="leagues"', 1)
     for antes, despues in (
             ('/* ========= INTERFAZ ========= */', CORTO + '/* ========= INTERFAZ ========= */'),
             ('<div class="acts"><button data-open', '<p style="margin:8px 0">${corto(p,pr,side,a)}</p><div class="acts"><button data-open'),
-            ("sort:'edge',cur:null", "sort:'edge',hoy:true,cur:null"),
-            ("for(const pr of p.props){if(", "if(state.hoy&&p.time.slice(0,5)!==HOYTX)continue;\n  for(const pr of p.props){if("),
+            ("sort:'edge',cur:null", "sort:'edge',hoy:true,paGame:'',cur:null"),
+            ("for(const pr of p.props){if(",
+             "const mStr=p.home?`${p.opp} @ ${p.team}`:`${p.team} @ ${p.opp}`;\n  if(state.paGame&&mStr!==state.paGame)continue;\n  if(state.hoy&&p.time.slice(0,5)!==HOYTX)continue;\n  for(const pr of p.props){if("),
+            ("const list=D[state.lg]||[];", "const list=D[state.lg]||[];paUpdateHud(list);"),
             ("$('wins').innerHTML=", "$('wins').innerHTML=`<button data-hoy=\"1\" class=\"${state.hoy?'on':''}\">Solo hoy</button>`+"),
             ("if(d.win)state.win=d.win;", "if(d.hoy)state.hoy=!state.hoy;\n if(d.win)state.win=d.win;"),
-            ("'No hay resultados.'", "'No hay resultados. Toca «Solo hoy» para ver los próximos días.'"),
+            ("'No hay resultados.'", "'No hay resultados. Toca «Solo hoy» o «Todos los juegos».'"),
             ('</body>', NAV + '</body>')):
         if antes not in s:
             print("AVISO: no se encontro", antes)
         s = s.replace(antes, despues, 1)
-    s = claro(s.replace(NAV, "")).replace("</body>", NAV + "</body>")
+    s = s.replace("Prop Slip", "Mi boleto").replace("Mayor edge", "Más valor").replace("Mayor hit rate", "Más veces cumplido")
     with open("sitio/index.html", "w", encoding="utf-8") as f:
         f.write(s)
     try:
@@ -438,7 +618,7 @@ def main():
                 print("AVISO equipos: no se encontro", antes)
             q = q.replace(antes, despues, 1)
         with open("sitio/equipos.html", "w", encoding="utf-8") as f:
-            f.write(claro(q) + NAV)
+            f.write(q + NAV)
     except OSError as ex:
         print("aviso equipos", ex)
 
