@@ -116,7 +116,7 @@ def tarjetas(ruta):
 BASE = "https://api.prop-line.com/v1/sports"
 CLAVES = {"Premier": "soccer_epl", "LaLiga": "soccer_la_liga", "NBA": "basketball_nba",
           "NFL": "football_nfl", "NHL": "hockey_nhl"}
-CASAS = ["draftkings", "fanduel", "betmgm", "coderemx", "strendus", "pinnacle", "bovada"]
+CASAS = ["draftkings", "fanduel", "betmgm", "coderemx", "strendus", "pinnacle", "bovada", "bet365", "caliente"]
 
 
 def momios(liga):
@@ -131,7 +131,9 @@ def momios(liga):
     try:
         deporte = CLAVES.get(liga) or next(x["key"] for x in pedir(BASE)
                                            if x["title"].lower().replace(" ", "") in ("ligamx", "mexicoligamx"))
-        return pedir(f"{BASE}/{deporte}/odds?markets=h2h,totals")
+        res = pedir(f"{BASE}/{deporte}/odds?markets=h2h,totals")
+        print(f"[PropLine US] {liga}: {len(res)} eventos")
+        return res
     except Exception as ex:
         print("aviso momios", liga, repr(ex))
         return []
@@ -156,11 +158,14 @@ def comparar(liga, g, h, a, x, y, pl, em, pv, eventos):
     ev = next((v for v in eventos if dia(v) == g["time"][:5] and palabras(v["home_team"]) & palabras(h["name"])
                and palabras(v["away_team"]) & palabras(a["name"])), None)
     if not ev:
-        return "<br><small>Sin momio disponible para este partido.</small>"
-    casas = {b["key"]: b for b in ev.get("bookmakers", [])}
+        return None, "<br><small>Sin momio disponible para este partido.</small>"
+    bks_list = ev.get("bookmakers", [])
+    bks_map = {b["key"]: b for b in bks_list}
+    casas_ord = [bks_map[k] for k in CASAS if k in bks_map] + [b for b in bks_list if b["key"] not in CASAS]
     res = {}
+    resumen_corto = []
     lado, p = max((("home", pl), ("draw", em), ("away", pv)), key=lambda t: t[1])
-    for c in (casas[k] for k in CASAS if k in casas):
+    for c in casas_ord:
         for m in c.get("markets", []):
             if m.get("suspended_at") or m.get("line_type", "main") != "main" or m.get("team"):
                 continue
@@ -169,15 +174,21 @@ def comparar(liga, g, h, a, x, y, pl, em, pv, eventos):
                 if not precio:
                     continue
                 if m["key"] == "h2h" and o.get("side") == lado and (liga not in FUT or len(m["outcomes"]) == 3):
-                    res.setdefault("h2h", f"Ganador en {e(c['title'])}: {valor(p, precio)}")
+                    if "h2h" not in res:
+                        res["h2h"] = f"Ganador en {e(c['title'])}: {valor(p, precio)}"
+                        resumen_corto.append(f"ML {precio:+.0f} ({c['title']})")
                 if m["key"] == "totals" and o.get("name") == "Over" and punto and punto % 1 == .5:
                     if liga in USA and USA[liga][2]:
                         sd = 18 if liga == "NBA" else 13.5
                         po = .5 - .5 * math.erf((punto - x - y) / (sd * math.sqrt(2)))
                     else:
                         po = mas(x + y, punto)
-                    res.setdefault("tot", f"Más de {punto} en {e(c['title'])}: {valor(po, precio)}")
-    return "<br>" + "<br>".join(res.values()) if res else "<br><small>Sin momio de tus casas.</small>"
+                    if "tot" not in res:
+                        res["tot"] = f"Más de {punto} en {e(c['title'])}: {valor(po, precio)}"
+                        resumen_corto.append(f"O {punto} ({precio:+.0f})")
+    chip = " · ".join(resumen_corto) if resumen_corto else None
+    detalle = "<br>" + "<br>".join(res.values()) if res else "<br><small>Sin momio de tus casas.</small>"
+    return chip, detalle
 
 
 def forma(t):
@@ -282,13 +293,17 @@ def tarjeta(liga, g, T, les, tar, eventos):
             m = media([v for v, _ in k])
             extra += (f"Tarjetas esperadas: {m:.1f} · Más de 4.5: {mas(m, 4.5):.0%}<br>"
                       f"Partidos recientes con roja: {media([r for _, r in k]):.0%}")
-    extra += comparar(liga, g, h, a, x, y, pl, em, pv, eventos)
+    chip_momio, detalle_momio = comparar(liga, g, h, a, x, y, pl, em, pv, eventos)
+    extra += detalle_momio
+    badge_momio = f"<div style='margin-top:5px'><span class='pa-chip g'>💵 {e(chip_momio)}</span></div>" if chip_momio else ""
+
     return prob, (
         f"<details data-l='{liga}' data-sec='us' class='pa-card'><summary>"
         f"<div class='pa-row-top'><span class='pa-badge'>{liga} · {e(g['time'][6:])}</span>"
         f"<span class='pa-grade'>{conf}</span></div>"
         f"<div class='pa-match'>{e(a['name'])} @ {e(h['name'])}</div>"
         f"<div class='pa-score-line'><b>{e(marcador_texto)}</b> · Ganador: <b>{e(quien)} {prob:.0%}</b></div>"
+        f"{badge_momio}"
         f"</summary><p>{txt}{bajas}</p>{bloque_sim}<p class='pa-extra'>{extra}</p></details>"
     )
 
@@ -362,6 +377,7 @@ b{color:var(--pa-green)}
 .pb-win{border-color:var(--pa-cyan)!important}
 .pb-pick{background:var(--pa-green-bg)!important;border-color:var(--pa-green)!important;color:var(--pa-green)!important}
 .fb-mkts{display:flex;justify-content:space-between;flex-wrap:wrap;gap:6px;font-size:12px;margin-top:8px;padding-top:8px;border-top:1px dashed var(--pa-border)}
+.fb-odds-bar{display:flex;flex-wrap:wrap;gap:6px;margin-top:7px;font-size:11px}
 .fb-grid{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-top:8px;background:var(--pa-card2);padding:8px;border-radius:10px;font-size:12px}
 @media(max-width:560px){.fb-match{grid-template-columns:1fr}.fb-probs{grid-template-columns:repeat(2,1fr)}.fb-grid{grid-template-columns:1fr}}
 </style>
@@ -551,9 +567,21 @@ def render_forebet_html(forebet_data):
     if not partidos and not ligas:
         return ""
 
+    hoy_partidos = [p for p in partidos if p.get("es_hoy")]
+    conteo_por_liga_hoy = {}
+    for p in hoy_partidos:
+        conteo_por_liga_hoy[p["liga"]] = conteo_por_liga_hoy.get(p["liga"], 0) + 1
+
     opts = '<option value="ALL">Todas las Top 10 Ligas</option>' + "".join(
-        f'<option value="{e(lg)}">{e(lg)}</option>' for lg in ligas
+        f'<option value="{e(lg)}">{e(lg)} ({conteo_por_liga_hoy.get(lg, 0)} hoy)</option>' for lg in ligas
     )
+
+    chips_ligas_hoy = ""
+    if conteo_por_liga_hoy:
+        chips_ligas_hoy = "<div class='pa-chips' style='margin-top:8px'>" + "".join(
+            f"<button type='button' onclick=\"seleccionarLigaFut('{e(lg)}')\" style='font-size:11px;padding:4px 8px'>{e(lg)}: <b>{cnt}</b></button>"
+            for lg, cnt in conteo_por_liga_hoy.items()
+        ) + "</div>"
 
     top10_cards = ""
     for idx, fp in enumerate(top10, 1):
@@ -561,7 +589,12 @@ def render_forebet_html(forebet_data):
         hm = fp["home"]
         aw = fp["away"]
         tag_dia = "HOY" if fp["es_hoy"] else fp["time"][:5]
-        tag_m = f"<span class='pa-chip g'>Momio {fp['mejor_momio']}</span>" if fp.get("es_momio_real") else f"<span class='pa-chip'>Cuota justa {fp['mejor_momio']}</span>"
+        casa_txt = f" ({fp['momios']['casa']})" if fp["momios"].get("casa") else ""
+        tag_m = (
+            f"<span class='pa-chip g'>Momio {fp['mejor_momio']}{e(casa_txt)}</span>"
+            if fp.get("es_momio_real")
+            else f"<span class='pa-chip'>Cuota justa {fp['mejor_momio']}</span>"
+        )
         top10_cards += (
             f"<div class='pa-box' style='border-left:4px solid var(--pa-cyan)!important;padding:12px;margin:9px 0'>"
             f"<div class='pa-row-top'><span class='pa-badge'>#{idx} · {e(fp['liga'])} ({e(tag_dia)}) · {e(fp['time'])}</span>"
@@ -587,16 +620,35 @@ def render_forebet_html(forebet_data):
         bajas_h = ", ".join(fp["bajas"]["home"][:3]) if fp["bajas"]["home"] else "Sin bajas clave"
         bajas_a = ", ".join(fp["bajas"]["away"][:3]) if fp["bajas"]["away"] else "Sin bajas clave"
         top3_txt = " · ".join(f"{sc} ({pb}%)" for sc, pb in pr["top3_scores"])
-        mom_txt = f"1: {fp['momios']['1'] or '-'} | X: {fp['momios']['X'] or '-'} | 2: {fp['momios']['2'] or '-'}"
+
+        st_badge = ""
+        if fp.get("estado") == "in":
+            st_badge = f"<span class='pa-chip a'>🔴 EN VIVO {e(fp.get('marcador_live', ''))}</span>"
+        elif fp.get("estado") == "post":
+            st_badge = f"<span class='pa-chip'>✅ FINAL {e(fp.get('marcador_live', ''))}</span>"
+
+        m1, mx, m2 = fp["momios"]["1"], fp["momios"]["X"], fp["momios"]["2"]
+        ov25_m, un25_m = fp["momios"].get("ov25"), fp["momios"].get("un25")
+        casa_lbl = f" ({e(fp['momios']['casa'])})" if fp["momios"].get("casa") else ""
+        odds_bar = ""
+        if m1 or mx or m2 or ov25_m:
+            odds_bar = (
+                f"<div class='fb-odds-bar'>"
+                f"<span class='pa-chip g'>💵 Momios{casa_lbl}: 1: <b>{m1 or '-'}</b> · X: <b>{mx or '-'}</b> · 2: <b>{m2 or '-'}</b>"
+                + (f" · O2.5: <b>{ov25_m}</b> / U2.5: <b>{un25_m or '-'}</b>" if ov25_m else "")
+                + "</span></div>"
+            )
 
         rows_cards += (
             f"<div class='pa-box fb-item' data-liga='{e(fp['liga'])}' data-hoy='{'1' if fp['es_hoy'] else '0'}' style='padding:12px;margin:9px 0'>"
             f"<div class='pa-row-top'><span class='pa-badge'>{e(fp['liga'])} · {e(fp['pais'])}</span><small>{e(fp['time'])} MST</small></div>"
+            f"{st_badge}"
             f"<div class='fb-match'>"
             f"<div><div class='fb-team'>#{hm['pos']} {e(hm['name'])} <span class='fb-rec'>({hm['record']} · {hm['ppg']} PPG)</span></div><div class='fb-form'>{forma_h}</div></div>"
             f"<div class='fb-score-box'><div class='fb-exact'>{pr['exact_score']}</div><div class='fb-xg'>xG {pr['xg_home']} - {pr['xg_away']}</div></div>"
             f"<div style='text-align:right'><div class='fb-team'><span class='fb-rec'>({aw['record']} · {aw['ppg']} PPG)</span> {e(aw['name'])} #{aw['pos']}</div><div class='fb-form' style='justify-content:flex-end'>{forma_a}</div></div>"
             f"</div>"
+            f"{odds_bar}"
             f"<div class='fb-probs'>"
             f"<div class='pb-it {'pb-win' if pr['p1']>=pr['px'] and pr['p1']>=pr['p2'] else ''}'><span>1 (Local)</span><b>{pr['p1']}%</b></div>"
             f"<div class='pb-it {'pb-win' if pr['px']>pr['p1'] and pr['px']>pr['p2'] else ''}'><span>X (Empate)</span><b>{pr['px']}%</b></div>"
@@ -613,21 +665,21 @@ def render_forebet_html(forebet_data):
             f"<div><b>{e(hm['name'])} (Local)</b><br>Casa: {hm['home_gf']} GF / {hm['home_ga']} GC · Portería a cero: {hm['cs_pct']}% · Over 2.5: {hm['ov25_pct']}% · BTTS: {hm['btts_pct']}%<br><span class='pa-warn'>Bajas: {e(bajas_h)}</span></div>"
             f"<div><b>{e(aw['name'])} (Visita)</b><br>Visita: {aw['away_gf']} GF / {aw['away_ga']} GC · Portería a cero: {aw['cs_pct']}% · Over 2.5: {aw['ov25_pct']}% · BTTS: {aw['btts_pct']}%<br><span class='pa-warn'>Bajas: {e(bajas_a)}</span></div>"
             f"</div>"
-            f"<div style='margin-top:6px'><small>Top 3 Marcadores: <b>{top3_txt}</b> · Córners est: ~{fp['corners_est']} · Tarjetas est: ~{fp['cards_est']} · Momios 1X2: {mom_txt}</small></div>"
+            f"<div style='margin-top:6px'><small>Top 3 Marcadores: <b>{top3_txt}</b> · Córners est: ~{fp['corners_est']} · Tarjetas est: ~{fp['cards_est']}</small></div>"
             f"</details></div>"
         )
 
     return (
         f"<div data-sec='fut' style='margin-top:12px'>"
         f"<div class='pa-box' style='padding:12px;margin-bottom:10px'>"
-        f"<div class='pa-row-top'><b>⚽ Centro Forebet · Top 10 Ligas de Fútbol</b><small>{len(partidos)} partidos</small></div>"
+        f"<div class='pa-row-top'><b>⚽ Centro Forebet · Top 10 Ligas de Fútbol</b><small><b>{len(hoy_partidos)} hoy</b> · {len(partidos)} en cartelera</small></div>"
         f"<small>Poisson Bivariado + Dixon-Coles + 10,000 Simulaciones Monte Carlo</small>"
         f"<div style='display:flex;gap:8px;flex-wrap:wrap;margin-top:8px'>"
         f"<select id='fb-fecha' onchange='filtrarFutbol()' style='padding:6px 8px;font:inherit;font-size:13px'>"
-        f"<option value='ALL'>Hoy + Próximos 3 días</option>"
-        f"<option value='HOY'>Solo Hoy ({HOY})</option></select>"
+        f"<option value='ALL'>Todos ({len(partidos)}: Hoy + 3 días)</option>"
+        f"<option value='HOY'>Solo Hoy ({HOY} · {len(hoy_partidos)})</option></select>"
         f"<select id='fb-liga' onchange='filtrarFutbol()' style='padding:6px 8px;font:inherit;font-size:13px'>{opts}</select>"
-        f"</div></div>"
+        f"</div>{chips_ligas_hoy}</div>"
         f"{('<h3>🏆 Top 10 Picks de Fútbol (Forebet + Edge)</h3>' + top10_cards) if top10_cards else ''}"
         f"<h3>📊 Pronósticos por Partido (1X2 · Marcador Exacto · O/U 2.5 · BTTS)</h3>"
         f"{rows_cards or '<p><small>No hay partidos programados en las próximas 72 horas.</small></p>'}"
@@ -711,6 +763,7 @@ def main():
         "document.querySelectorAll('[data-sec]').forEach(el=>{el.hidden=(sec!=='ALL'&&el.dataset.sec!==sec)});"
         "document.querySelectorAll('details[data-l]').forEach(d=>{d.hidden=false});}"
         "function ver(l){verSec('us');document.querySelectorAll('details[data-l]').forEach(d=>d.hidden=l&&d.dataset.l!==l)}"
+        "function seleccionarLigaFut(lg){const s=document.getElementById('fb-liga');if(s){s.value=lg;filtrarFutbol();}}"
         "function filtrarFutbol(){"
         "const lg=document.getElementById('fb-liga')?.value||'ALL';"
         "const fc=document.getElementById('fb-fecha')?.value||'ALL';"
