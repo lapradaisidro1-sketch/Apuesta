@@ -501,6 +501,7 @@ return `${p.inj?'<b class="r">Ojo: reporte médico: '+esc(p.inj)+'.</b> ':''}${e
 
 
 EQUIPOS = [
+    ("['Liga MX','Premier','LaLiga']", "['Liga MX','Premier','Premier League','LaLiga','Serie A','Bundesliga','Ligue 1','Champions League','Eredivisie','Primeira Liga','Brasileirão']"),
     ("function render(){", r"""const HOYTX=new Intl.DateTimeFormat('es-MX',{day:'2-digit',month:'2-digit',timeZone:'America/Hermosillo'}).format(new Date());
 const cuadro=k=>k?`<div class="pa-sim-box" style="margin:8px 0"><b>Marcador pronosticado: ${esc(k.marcador_texto||('Ganador: '+k.quien))} (${k.quien} ${k.prob}%)</b> · Confianza ${k.conf}${k.pace?' · Pace: '+k.pace+' pos.':''}<br>${esc(k.porque)}</div>`:'<div class="mu">Sin muestra para elegir ganador.</div>';
 function porque(t,p){const l=values(games(t.team,t.team===p.home?p.away:p.home),t.m),k=p.pick;
@@ -513,7 +514,7 @@ function render(){"""),
     ('(Sonora)</div>', '(Sonora)</div>${cuadro(p.pick)}'),
     ('${own?\'\':`<div class="card">Combinado', '${cuadro(p.pick)}\n ${own?\'\':`<div class="card">Combinado'),
     ('No hay partidos en los próximos días.', 'No quedan partidos de esta liga hoy. Revisa otra liga.'),
-    ("D=j;\n", "D=j;for(const l of Object.values(D.leagues))l.next=l.next.filter(p=>p.time.slice(0,5)===HOYTX);\n S.lg=Object.keys(D.leagues).find(k=>D.leagues[k].next.length)||S.lg;\n"),
+    ("D=j;", "D=j;for(const l of Object.values(D.leagues))l.next=l.next.filter(p=>p.time.slice(0,5)===HOYTX);\n S.lg=Object.keys(D.leagues).find(k=>D.leagues[k].next.length)||S.lg;\n"),
     ('<div class="row" id="lg">', '<div class="pa-topbar"><div class="pa-brand"><span class="pa-dot"></span>PropLab Equipos</div><button id="pa-theme-btn" onclick="togglePaTheme()" style="padding:5px 9px;font-size:12px">☀️ Claro</button></div><p class="mu">Partidos de hoy (US + Top 10 Ligas Fútbol). Marcador y % ganador por simulación (10,000 escenarios). Solo +18.</p><div class="row" id="lg">'),
 ]
 
@@ -638,7 +639,6 @@ def main():
     with open("sitio/equipos.json", encoding="utf-8") as f:
         completo = json.load(f)
 
-    # 1. Ejecutar motor Forebet Top 10 Ligas de Fútbol y enriquecer completo["leagues"]
     forebet_data = {"partidos": [], "top10": [], "ligas": []}
     if actualizar_y_analizar_top10_futbol is not None:
         try:
@@ -669,7 +669,6 @@ def main():
     cuerpo, todos = "", []
     for liga, d in eq.items():
         if liga in TOP10_FUT_NOMBRES:
-            # Las Top 10 ligas de fútbol se renderizan en el Centro Forebet dedicado
             continue
         les = les_por_liga.get(liga)
         tar = tarjetas(FUT[liga]) if liga in FUT else {}
@@ -743,36 +742,40 @@ def main():
         f.write(pagina)
     with open("sitio/data.json", "w", encoding="utf-8") as f:
         json.dump(jug, f, ensure_ascii=False)
+
     with open("sitio/index.html", encoding="utf-8") as f:
         s = f.read()
-    marca = '<section class="card"><b>Defensa vs. posición</b>'
-    s = s.replace(marca, RELATO + marca, 1)
-    for antes, despues in (
-            ('/* ========= INTERFAZ ========= */', CORTO + '/* ========= INTERFAZ ========= */'),
-            ('<div class="acts"><button data-open', '<p style="margin:8px 0">${corto(p,pr,side,a)}</p><div class="acts"><button data-open'),
-            ("sort:'edge',cur:null", "sort:'edge',hoy:true,paGame:'',cur:null"),
-            ("for(const pr of p.props){if(",
-             "const mStr=p.home?`${p.opp} @ ${p.team}`:`${p.team} @ ${p.opp}`;\n  if(state.paGame&&mStr!==state.paGame)continue;\n  if(state.hoy&&p.time.slice(0,5)!==HOYTX)continue;\n  for(const pr of p.props){if("),
-            ("const list=D[state.lg]||[];", "const list=D[state.lg]||[];paUpdateHud(list);"),
-            ("$('wins').innerHTML=", "$('wins').innerHTML=`<button data-hoy=\"1\" class=\"${state.hoy?'on':''}\">Solo hoy</button>`+"),
-            ("if(d.win)state.win=d.win;", "if(d.hoy)state.hoy=!state.hoy;\n if(d.win)state.win=d.win;"),
-            ("'No hay resultados.'", "'No hay resultados. Toca «Solo hoy» o «Todos los juegos».'"),
-            ('</body>', NAV + '</body>')):
-        if antes not in s:
-            print("AVISO: no se encontro", antes)
-        s = s.replace(antes, despues, 1)
-    s = s.replace("Prop Slip", "Mi boleto").replace("Mayor edge", "Más valor").replace("Mayor hit rate", "Más veces cumplido")
-    with open("sitio/index.html", "w", encoding="utf-8") as f:
-        f.write(s)
+    if 'id="pa-style"' not in s:
+        marca = '<section class="card"><b>Defensa vs. posición</b>'
+        s = s.replace(marca, RELATO + marca, 1)
+        for antes, despues in (
+                ('/* ========= INTERFAZ ========= */', CORTO + '/* ========= INTERFAZ ========= */'),
+                ('<div class="acts"><button data-open', '<p style="margin:8px 0">${corto(p,pr,side,a)}</p><div class="acts"><button data-open'),
+                ("sort:'edge',cur:null", "sort:'edge',hoy:true,paGame:'',cur:null"),
+                ("for(const pr of p.props){if(",
+                 "const mStr=p.home?`${p.opp} @ ${p.team}`:`${p.team} @ ${p.opp}`;\n  if(state.paGame&&mStr!==state.paGame)continue;\n  if(state.hoy&&p.time.slice(0,5)!==HOYTX)continue;\n  for(const pr of p.props){if("),
+                ("const list=D[state.lg]||[];", "const list=D[state.lg]||[];paUpdateHud(list);"),
+                ("$('wins').innerHTML=", "$('wins').innerHTML=`<button data-hoy=\"1\" class=\"${state.hoy?'on':''}\">Solo hoy</button>`+"),
+                ("if(d.win)state.win=d.win;", "if(d.hoy)state.hoy=!state.hoy;\n if(d.win)state.win=d.win;"),
+                ("'No hay resultados.'", "'No hay resultados. Toca «Solo hoy» o «Todos los juegos».'"),
+                ('</body>', NAV + '</body>')):
+            if antes not in s:
+                print("AVISO: no se encontro", antes)
+            s = s.replace(antes, despues, 1)
+        s = s.replace("Prop Slip", "Mi boleto").replace("Mayor edge", "Más valor").replace("Mayor hit rate", "Más veces cumplido")
+        with open("sitio/index.html", "w", encoding="utf-8") as f:
+            f.write(s)
+
     try:
         with open("sitio/equipos.html", encoding="utf-8") as f:
             q = f.read()
-        for antes, despues in EQUIPOS:
-            if antes not in q:
-                print("AVISO equipos: no se encontro", antes)
-            q = q.replace(antes, despues, 1)
-        with open("sitio/equipos.html", "w", encoding="utf-8") as f:
-            f.write(q + NAV)
+        if ("<script>" in q.lower() or "<html" in q.lower()) and 'id="pa-style"' not in q:
+            for antes, despues in EQUIPOS:
+                if antes not in q:
+                    print("AVISO equipos: no se encontro", antes)
+                q = q.replace(antes, despues, 1)
+            with open("sitio/equipos.html", "w", encoding="utf-8") as f:
+                f.write(q + NAV)
     except OSError as ex:
         print("aviso equipos", ex)
 
