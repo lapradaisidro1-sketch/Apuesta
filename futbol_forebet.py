@@ -6,7 +6,9 @@ import random
 import time
 import unicodedata
 from datetime import datetime, timedelta, timezone
-
+def _media(vals):
+    vals = [float(v) for v in vals if v is not None]
+    return sum(vals) / len(vals) if vals else 0.0
 MST = timezone(timedelta(hours=-7))  # Hermosillo, Sonora
 CACHE_PATH = "sitio/.cache_api.json"
 CACHE_TTL_SEC = 1500  # 25 minutos
