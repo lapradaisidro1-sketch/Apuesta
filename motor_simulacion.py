@@ -527,5 +527,4 @@ def ejecutar_simulacion_proplab(eq, jug, les_por_liga):
     validos = [x for x in todos_picks if x["edge_pct"] > 0 and x["prob_pct"] >= 53.0]
     validos.sort(key=lambda x: (x["score"], x["edge_pct"]), reverse=True)
     top_10 = validos[:10]
-    jug["_top10_sim"] = top_10
     return top_10
