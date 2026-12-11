@@ -1,5 +1,10 @@
-"""Va al final: crea sitio/picks.html, agrega el análisis relatado y marca lesionados."""
+"""Va al final: crea sitio/picks.html, agrega el análisis relatado, simulación 10k y marca lesionados."""
 import json, math, html, os, unicodedata, urllib.request, datetime as dt
+
+try:
+    from motor_simulacion import ejecutar_simulacion_proplab
+except ImportError:
+    ejecutar_simulacion_proplab = None
 
 API = "https://site.api.espn.com/apis/site/v2/sports/{}"
 FUT = {"Liga MX": "soccer/mex.1", "Premier": "soccer/eng.1", "LaLiga": "soccer/esp.1"}
@@ -193,6 +198,17 @@ def tarjeta(liga, g, T, les, tar, eventos):
     if not h or not a or len(h["log"]) < 5 or len(a["log"]) < 5:
         return None
     x, y, pl, em, pv = modelo(liga, h["log"], a["log"])
+    sim = g.get("sim")
+    if sim:
+        x_int, y_int = sim["marcador_h"], sim["marcador_a"]
+        marcador_texto = sim["marcador_texto"]
+        pl, pv = sim["prob_h"] / 100.0, sim["prob_a"] / 100.0
+    else:
+        x_int, y_int = round(x), round(y)
+        if x_int == y_int and liga in USA:
+            x_int += 1
+        marcador_texto = f"{h['name']} {x_int} contra {a['name']} {y_int}"
+
     prob, quien = max((pl, h["name"]), (em, "Empate"), (pv, a["name"]))
     conf = "Alta" if prob >= .68 else "Media" if prob >= .56 else "Baja"
     a["ab"] = g["away"]
@@ -206,14 +222,44 @@ def tarjeta(liga, g, T, les, tar, eventos):
                 conf = "Media"
     else:
         bajas = "<br>Sin datos de lesionados: revisa las alineaciones."
-    g["pick"] = {"quien": quien, "prob": round(prob * 100), "conf": conf, "total": round(x + y, 1), "x": round(x, 1), "y": round(y, 1),
-                 "porque": (("Partido muy parejo, no lo forzaría. " if conf == "Baja" else f"Me inclino por {quien} porque el modelo proyecta {x:.1f} a {y:.1f}. ")
-                            + porque + bajas.replace("<br>", " "))}
+
+    # Bloque de ritmo (Pace), posesiones e impacto de bajas en jugadores clave
+    bloque_sim = ""
+    if sim:
+        bloque_sim += (
+            f"<br><b>Marcador pronosticado (10,000 sim.): {e(marcador_texto)}</b> · "
+            f"Ritmo proyectado: {sim['pace']} posesiones · Riesgo de paliza (blowout): {sim['riesgo_blowout']}."
+        )
+        if sim.get("jugadores_impacto"):
+            items_imp = "".join(
+                f"<li><b>{e(j['nombre'])}:</b> {e(j['resumen'])}"
+                + (f" <i>({e(' '.join(j['rumbo']))})</i>" if j.get("rumbo") else "")
+                + "</li>"
+                for j in sim["jugadores_impacto"][:5]
+            )
+            bloque_sim += f"<br><b>Impacto por bajas y cambio de rumbo en jugadores:</b><ul style='margin:6px 0;padding-left:18px'>{items_imp}</ul>"
+
+    g["pick"] = {
+        "quien": quien,
+        "prob": round(prob * 100),
+        "conf": conf,
+        "total": round(x_int + y_int, 1),
+        "x": x_int,
+        "y": y_int,
+        "marcador_texto": marcador_texto,
+        "pace": sim["pace"] if sim else None,
+        "porque": (
+            f"Marcador pronosticado: {marcador_texto}. "
+            + ("Partido muy parejo, no lo forzaría. " if conf == "Baja" else f"Me inclino por {quien} ({prob:.0%}). ")
+            + porque + bajas.replace("<br>", " ")
+        ),
+    }
+
     txt = (f"{e(porque)} {e(h['name'])} (local) llega {forma(h)} y {e(a['name'])} {forma(a)}. "
-           f"El modelo espera un marcador cercano a {x:.1f} - {y:.1f}. "
+           f"Predicción de marcador: <b>{e(marcador_texto)}</b>. "
            + ("Es un partido muy parejo, yo no lo forzaría." if conf == "Baja"
               else f"La ventaja se inclina a {e(quien)}."))
-    extra = f"Total esperado: {x + y:.1f}"
+    extra = f"Total esperado: {x_int + y_int}"
     if liga in FUT:
         t = x + y
         extra = "".join(f"Más de {l}: {mas(t, l):.0%} · Menos: {1 - mas(t, l):.0%}<br>" for l in (1.5, 2.5, 3.5))
@@ -230,7 +276,8 @@ def tarjeta(liga, g, T, les, tar, eventos):
                       f"Partidos recientes con roja: {media([r for _, r in k]):.0%}")
     extra += comparar(liga, g, h, a, x, y, pl, em, pv, eventos)
     return prob, (f"<details data-l='{liga}'><summary><small>{liga} · {e(g['time'][6:])}</small><br>{e(a['name'])} @ {e(h['name'])}<br>"
-                  f"<b>{e(quien)} {prob:.0%}</b> · Confianza {conf}</summary><p>{txt}{bajas}</p><p>{extra}</p></details>")
+                  f"<b>{e(marcador_texto)}</b> · Ganador: <b>{e(quien)} {prob:.0%}</b> · Confianza {conf}</summary>"
+                  f"<p>{txt}{bajas}{bloque_sim}</p><p>{extra}</p></details>")
 
 
 NAV = ('<style>#nav{position:fixed;left:0;right:0;bottom:0;z-index:4;display:flex;background:#fff;border-top:1px solid #E3E8F0;'
@@ -241,20 +288,23 @@ NAV = ('<style>#nav{position:fixed;left:0;right:0;bottom:0;z-index:4;display:fle
 CORTO = r"""const HOYTX=new Intl.DateTimeFormat('es-MX',{day:'2-digit',month:'2-digit',timeZone:'America/Hermosillo'}).format(new Date());
 function corto(p,pr,side,a){
  const m=pr.m,d=p.dvp[m],l=season(p).filter(g=>g.home===p.home),u=mean(p.log.slice(0,5).map(g=>g[m]));
- return `${p.inj?'<b class="r">⚠ '+esc(p.inj)+'.</b> ':''}Proyecto <b>${f1(a.proj.value)}</b> ${NAMES[m]} (línea ${pr.line}). Últimos 5: ${f1(u)}. `+
+ const s=pr.sim?` | Sim 10k: <b>${pr.sim.proy}</b> (${pr.sim.prob}%, Edge ${pr.sim.edge>0?'+':''}${pr.sim.edge}%)`:'';
+ const b=(p.sim&&p.sim.bajas_equipo&&p.sim.bajas_equipo.length)?` <span style="color:#7A5200">[${esc(p.sim.resumen_baja)}]</span>`:'';
+ return `${p.inj?'<b class="r">⚠ '+esc(p.inj)+'.</b> ':''}Proyecto <b>${f1(a.proj.value)}</b> ${NAMES[m]} (línea ${pr.line})${s}. Últimos 5: ${f1(u)}. `+
  (d?`${p.opp} permite ${f1(d.allowed)} a ${p.pos} (promedio ${f1(d.avg)}). `:'')+
  (l.length?`${p.home?'En casa':'De visita'}: ${f1(mean(l.map(g=>g[m])))}. `:'')+
- (a.prob<.55?'Ventaja muy chica, cuidado.':`El modelo le da ${f1(a.prob*100)}% a ${sideTx(side).toLowerCase()}.`)}
+ (a.prob<.55?'Ventaja muy chica, cuidado.':`El modelo le da ${f1(a.prob*100)}% a ${sideTx(side).toLowerCase()}.`)+b}
 """
 
 
-RELATO = r"""<section class="card"><b>Análisis del modelo</b><p>${(()=>{
+RELATO = r"""<section class="card"><b>Análisis del modelo y simulación (10,000 escenarios)</b><p>${(()=>{
 const u=mean(p.log.slice(0,5).map(g=>g[m])),h=hit(p.log.slice(0,10),m,c.line,c.side),t=season(p).filter(g=>g.home===p.home);
+const simTxt=p.sim?`<br><b>Contexto y bajas:</b> ${esc(p.sim.resumen_baja)} (Ritmo del juego: ${p.sim.pace} pos.). `+(p.sim.cambios_rumbo&&p.sim.cambios_rumbo.length?`<b>Cambio de rumbo:</b> ${esc(p.sim.cambios_rumbo.join(' '))}`:''):'';
 return `${p.inj?'<b class="r">Ojo: reporte médico: '+esc(p.inj)+'.</b> ':''}${esc(p.name)} promedia ${f1(u)} en sus últimos 5 y cumplió "${sideTx(c.side)} ${c.line}" en ${h.h} de ${h.n}. `+
 (t.length?`${p.home?'En casa':'De visita'} promedia ${f1(mean(t.map(g=>g[m])))}. `:'')+
 (d?`${p.opp} permite ${d.allowed>d.avg*1.05?'más':d.allowed<d.avg*.95?'menos':'casi lo mismo'} que el promedio a su posición. `:'')+
 `Mi proyección es ${f1(a.proj.value)}, con ${f1(a.prob*100)}% para este lado. `+
-(a.prob>=.6?'Veo argumentos a favor.':a.prob>=.5?'Ventaja mínima: yo tendría cautela.':'Yo no tomaría este lado.')})()}</p></section>
+(a.prob>=.6?'Veo argumentos a favor.':a.prob>=.5?'Ventaja mínima: yo tendría cautela.':'Yo no tomaría este lado.')+simTxt})()}</p></section>
  """
 
 
@@ -271,7 +321,7 @@ def claro(s):
 
 EQUIPOS = [
     ("function render(){", r"""const HOYTX=new Intl.DateTimeFormat('es-MX',{day:'2-digit',month:'2-digit',timeZone:'America/Hermosillo'}).format(new Date());
-const cuadro=k=>k?`<div style="margin:8px 0;padding:10px;border-radius:10px;background:#EEF8F2"><b>Ganador: ${esc(k.quien)} ${k.prob}%</b> · Confianza ${k.conf}<br>${esc(k.porque)}</div>`:'<div class="mu">Sin muestra para elegir ganador.</div>';
+const cuadro=k=>k?`<div style="margin:8px 0;padding:10px;border-radius:10px;background:#EEF8F2"><b>Marcador pronosticado: ${esc(k.marcador_texto||('Ganador: '+k.quien))} (${k.quien} ${k.prob}%)</b> · Confianza ${k.conf}${k.pace?' · Ritmo: '+k.pace+' pos.':''}<br>${esc(k.porque)}</div>`:'<div class="mu">Sin muestra para elegir ganador.</div>';
 function porque(t,p){const l=values(games(t.team,t.team===p.home?p.away:p.home),t.m),k=p.pick;
  let s=`Se cumplió en ${t.r.h} de ${t.r.n}; promedio ${f1(mean(l.map(x=>x.v)))} contra línea ${t.line}.`;
  if(k){const v=t.m==='total'?k.total:t.m==='team'?(t.team===p.home?k.x:k.y):null;
@@ -283,8 +333,25 @@ function render(){"""),
     ('${own?\'\':`<div class="card">Combinado', '${cuadro(p.pick)}\n ${own?\'\':`<div class="card">Combinado'),
     ('No hay partidos en los próximos días.', 'No quedan partidos de esta liga hoy. Revisa otra liga.'),
     ("D=j;\n", "D=j;for(const l of Object.values(D.leagues))l.next=l.next.filter(p=>p.time.slice(0,5)===HOYTX);\n S.lg=Object.keys(D.leagues).find(k=>D.leagues[k].next.length)||S.lg;\n"),
-    ('<div class="row" id="lg">', '<p class="mu">Partidos de hoy. El % del ganador es del modelo; las tendencias muestran lo que ya pasó, no garantizan nada. Solo +18.</p><div class="row" id="lg">'),
+    ('<div class="row" id="lg">', '<p class="mu">Partidos de hoy. El marcador y % del ganador son de simulación (10,000 escenarios); las tendencias muestran lo que ya pasó, no garantizan nada. Solo +18.</p><div class="row" id="lg">'),
 ]
+
+
+def render_top10_html(top10):
+    if not top10:
+        return ""
+    items = ""
+    for idx, pk in enumerate(top10, 1):
+        rumbo = f"<br><small style='color:#7A5200'>⚠ {e(' '.join(pk['cambios_rumbo']))}</small>" if pk.get("cambios_rumbo") else ""
+        items += (
+            f"<div style='background:#fff;border:1px solid #E3E8F0;border-left:4px solid #0A8F4E;"
+            f"border-radius:12px;padding:11px;margin:8px 0'>"
+            f"<b>#{idx} {e(pk['jugador'])} ({e(pk['equipo'])}) — {e(pk['seleccion'])} ({pk['precio']:+.0f})</b><br>"
+            f"<small>{e(pk['partido'])} · Proy. Simulada: <b>{pk['proy_sim']}</b> vs Línea {pk['linea']} · "
+            f"<b>Prob: {pk['prob_pct']}% · Edge: +{pk['edge_pct']}%</b></small><br>"
+            f"<small style='color:#111827'>{e(pk['resumen_baja'])}</small>{rumbo}</div>"
+        )
+    return f"<h2>🔥 Top 10 Mejores Apuestas (Edge + Probabilidad · 10k sim.)</h2>{items}"
 
 
 def main():
@@ -292,10 +359,11 @@ def main():
         eq = json.load(f)["leagues"]
     with open("sitio/data.json", encoding="utf-8") as f:
         jug = json.load(f)
-    cuerpo, todos = "", []
+
+    les_por_liga = {}
     for liga, d in eq.items():
         les = lesiones(USA[liga][0]) if liga in USA else None
-        tar = tarjetas(FUT[liga]) if liga in FUT else {}
+        les_por_liga[liga] = les
         if les:
             rep = {n: s for v in les.values() for n, s in v}
             for p in jug.get(liga, []):
@@ -304,25 +372,37 @@ def main():
             for p in jug.get(liga, []):
                 for i in p.get("imp", []):
                     i["out"] = rep.get(i["name"], "").lower() in ("out", "injured reserve")
-        ev = momios(liga)
-        cards = [c for g in d["next"] if g["time"][:5] == HOY and (c := tarjeta(liga, g, d["teams"], les, tar, ev))]
-        todos += cards
         d["next"] = [g for g in d["next"] if g["time"][:5] == HOY]
+
+    # Ejecutar simulación de 10,000 escenarios, Pace, redistribución por bajas y Top 10
+    top10_sim = ejecutar_simulacion_proplab(eq, jug, les_por_liga) if ejecutar_simulacion_proplab else []
+
+    cuerpo, todos = "", []
+    for liga, d in eq.items():
+        les = les_por_liga.get(liga)
+        tar = tarjetas(FUT[liga]) if liga in FUT else {}
+        ev = momios(liga)
+        cards = [c for g in d["next"] if (c := tarjeta(liga, g, d["teams"], les, tar, ev))]
+        todos += cards
         if cards:
             cuerpo += f"<h2>{liga}</h2><p><small>{historial(liga, d['teams'])}</small></p>" + "".join(c for _, c in cards)
+
     with open("sitio/equipos.json", encoding="utf-8") as f:
         completo = json.load(f)
     completo["leagues"] = eq
     with open("sitio/equipos.json", "w", encoding="utf-8") as f:
         json.dump(completo, f, ensure_ascii=False)
+
     top = "".join(c for _, c in sorted(todos, key=lambda t: -t[0])[:5])
     botones = "".join(f"<button onclick=\"ver('{l}')\">{l or 'Todas'}</button> " for l in ["", *eq])
+    bloque_top10 = render_top10_html(top10_sim)
+
     pagina = ('<!DOCTYPE html><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">'
               '<title>PropLab Picks</title><style>body{background:#F5F7FB;color:#111827;font:15px/1.5 system-ui;max-width:700px;margin:auto;padding:12px}'
               'details{background:#fff;border:1px solid #E3E8F0;box-shadow:0 2px 8px #0000000d;border-radius:14px;padding:12px;margin:10px 0}summary{cursor:pointer}b{color:#0A8F4E}small{color:#5B6478}'
               'button{font:inherit;color:#111827;background:#fff;border:1px solid #E3E8F0;border-radius:9px;padding:7px 11px;margin-bottom:6px}</style>'
-              f'<h1>Picks de hoy {HOY}</h1><p><small>Toca un partido para ver el porqué. Estimaciones, no garantías. Solo +18.</small></p>'
-              f'<p id="viejo"></p>{botones}<h2>Los más probables</h2>{top or "No hay partidos pendientes hoy."}{cuerpo}'
+              f'<h1>Picks de hoy {HOY}</h1><p><small>Toca un partido para ver el marcador pronosticado, ritmo e impacto de bajas. Estimaciones, no garantías. Solo +18.</small></p>'
+              f'<p id="viejo"></p>{botones}{bloque_top10}<h2>Los más probables</h2>{top or "No hay partidos pendientes hoy."}{cuerpo}'
               "<script>function ver(l){document.querySelectorAll('details').forEach(d=>d.hidden=l&&d.dataset.l!==l)}"
               "if(new Intl.DateTimeFormat('es-MX',{day:'2-digit',month:'2-digit',timeZone:'America/Hermosillo'}).format(new Date())!=='"
               f"{HOY}')document.getElementById('viejo').textContent='⚠ Aún no se actualizan los picks de hoy.'</script>" + NAV)
