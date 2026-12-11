@@ -1,7 +1,9 @@
 import urllib.request
 import json
 import math
+import os
 import random
+import unicodedata
 from datetime import datetime, timedelta, timezone
 
 MST = timezone(timedelta(hours=-7))  # Hermosillo, Sonora
@@ -19,7 +21,8 @@ TOP_10_LIGAS = [
     ("Brasileirão", "soccer/bra.1", "Brasil"),
 ]
 
-ODDS_KEYS_FUT = {
+BASE_ODDS = "https://api.prop-line.com/v1/sports"
+CLAVES_ODDS_FUT = {
     "Champions League": "soccer_uefa_champs_league",
     "Premier League": "soccer_epl",
     "LaLiga": "soccer_spain_la_liga",
@@ -31,21 +34,52 @@ ODDS_KEYS_FUT = {
     "Primeira Liga": "soccer_portugal_primeira_liga",
     "Brasileirão": "soccer_brazil_campeonato",
 }
+CASAS_PREF = ["pinnacle", "draftkings", "fanduel", "betmgm", "coderemx", "strendus", "bovada"]
 
 
-def _fetch_json(url, timeout=14):
+def _fetch_json(url, headers=None, timeout=16):
     try:
-        req = urllib.request.Request(
-            url,
-            headers={
-                "User-Agent": "Mozilla/5.0 (PropLab-Forebet/1.0)",
-                "Accept": "application/json",
-            },
-        )
+        hdrs = {"User-Agent": "Mozilla/5.0 (PropLab-Forebet/2.0)", "Accept": "application/json"}
+        if headers:
+            hdrs.update(headers)
+        req = urllib.request.Request(url, headers=hdrs)
         with urllib.request.urlopen(req, timeout=timeout) as r:
             return json.loads(r.read().decode("utf-8"))
     except Exception:
         return None
+
+
+def _norm_palabras(n):
+    t = unicodedata.normalize("NFKD", str(n)).encode("ascii", "ignore").decode().lower()
+    stop = {"fc", "cf", "club", "city", "united", "real", "deportivo", "atletico", "ac", "as", "sc", "cd", "ud", "ca"}
+    return {w for w in t.replace("-", " ").split() if len(w) > 2 and w not in stop}
+
+
+def _americano_a_decimal(precio):
+    try:
+        p = float(precio)
+    except (TypeError, ValueError):
+        return None
+    if 1.01 <= p <= 35.0:
+        return round(p, 2)
+    if p >= 100:
+        return round(1.0 + (p / 100.0), 2)
+    if p <= -100:
+        return round(1.0 + (100.0 / abs(p)), 2)
+    return None
+
+
+def _momios_liga_propline(liga):
+    clave = os.environ.get("PROPLINE_API_KEY", "").strip()
+    deporte = CLAVES_ODDS_FUT.get(liga)
+    if not clave or not deporte:
+        return []
+    data = _fetch_json(
+        f"{BASE_ODDS}/{deporte}/odds?markets=h2h,totals",
+        headers={"X-API-Key": clave},
+        timeout=20,
+    )
+    return data if isinstance(data, list) else []
 
 
 def _poisson_pmf(k, lam):
@@ -68,7 +102,7 @@ def _dixon_coles_tau(x, y, lam_h, lam_a, rho=-0.11):
 
 def simular_partido_forebet(lam_h, lam_a, n_sims=10000):
     """
-    Calcula matriz Poisson bivariada con ajuste Dixon-Coles + 10,000 simulaciones
+    Modelo Poisson Bivariado con corrección Dixon-Coles + 10,000 simulaciones
     Monte Carlo para 1X2, Doble Oportunidad, Exact Score, Over/Under y BTTS.
     """
     lam_h = max(0.30, min(3.80, lam_h))
@@ -86,7 +120,6 @@ def simular_partido_forebet(lam_h, lam_a, n_sims=10000):
             matriz.append((h, a, p))
             total_p += p
 
-    # Normalizar matriz y acumular probabilidades analíticas
     p1 = px = p2 = 0.0
     ov15 = ov25 = ov35 = btts = 0.0
     marcadores = []
@@ -114,7 +147,6 @@ def simular_partido_forebet(lam_h, lam_a, n_sims=10000):
         if h >= 1 and a >= 1:
             btts += p
 
-    # 10,000 simulaciones Monte Carlo sobre la distribución calibrada
     rng = random.Random(int((lam_h * 1000) + (lam_a * 100)))
     mc_1 = mc_x = mc_2 = mc_ov25 = mc_btts = 0
     for _ in range(n_sims):
@@ -135,7 +167,6 @@ def simular_partido_forebet(lam_h, lam_a, n_sims=10000):
         if sh >= 1 and sa >= 1:
             mc_btts += 1
 
-    # Mezcla 70% analítico exacto + 30% Monte Carlo para estabilidad sin ruido
     p1 = round((0.7 * p1 + 0.3 * (mc_1 / n_sims)) * 100, 1)
     px = round((0.7 * px + 0.3 * (mc_x / n_sims)) * 100, 1)
     p2 = round(max(0.1, 100.0 - p1 - px), 1)
@@ -145,7 +176,6 @@ def simular_partido_forebet(lam_h, lam_a, n_sims=10000):
     marcadores.sort(key=lambda x: x[1], reverse=True)
     top3_scores = [(sc, round(pr * 100, 1)) for sc, pr in marcadores[:3]]
 
-    # Pick principal estilo Forebet (1, X, 2, 1X o X2)
     if p1 >= 54.0:
         pick_1x2, prob_pick = "1", p1
     elif p2 >= 54.0:
@@ -208,8 +238,8 @@ def _construir_stats_equipo(abbr, info, liga_avg_gf):
             "fts_pct": 0.0,
             "ov25_pct": 50.0,
             "btts_pct": 50.0,
-            "corners_pg": 4.8,
-            "cards_pg": 2.1,
+            "corners_pg": 4.9,
+            "cards_pg": 2.2,
         }
 
     w = d = l = gf = ga = cs = fts = ov25 = btts = 0
@@ -251,12 +281,9 @@ def _construir_stats_equipo(abbr, info, liga_avg_gf):
             a_pj += 1
             a_gf += f_g
             a_ga += a_g
-        if g.get("co") is not None:
-            corners_list.append(float(g["co"]))
-        if g.get("ta") is not None:
-            cards_list.append(float(g["ta"]) + float(g.get("tr", 0)))
+        if g.get("c") is not None and g.get("ca") is not None:
+            corners_list.append(float(g["c"]) + float(g["ca"]))
 
-    # Ponderación 65% temporada reciente + 35% últimos 6 partidos (forma)
     rec = log[:6]
     rec_gf = sum(x.get("f", 0) for x in rec) / len(rec)
     rec_ga = sum(x.get("a", 0) for x in rec) / len(rec)
@@ -264,7 +291,6 @@ def _construir_stats_equipo(abbr, info, liga_avg_gf):
     gf_pg = 0.65 * (gf / pj) + 0.35 * rec_gf
     ga_pg = 0.65 * (ga / pj) + 0.35 * rec_ga
 
-    # Suavizado bayesiano (shrinkage) si hay pocos partidos
     peso = min(1.0, pj / 6.0)
     gf_pg = peso * gf_pg + (1 - peso) * liga_avg_gf
     ga_pg = peso * ga_pg + (1 - peso) * liga_avg_gf
@@ -294,8 +320,8 @@ def _construir_stats_equipo(abbr, info, liga_avg_gf):
         "fts_pct": round((fts / pj) * 100, 1),
         "ov25_pct": round((ov25 / pj) * 100, 1),
         "btts_pct": round((btts / pj) * 100, 1),
-        "corners_pg": round(sum(corners_list) / len(corners_list), 1) if corners_list else 4.9,
-        "cards_pg": round(sum(cards_list) / len(cards_list), 1) if cards_list else 2.2,
+        "corners_pg": round((sum(corners_list) / len(corners_list)) / 2.0, 1) if corners_list else 4.9,
+        "cards_pg": 2.2,
     }
 
 
@@ -313,11 +339,11 @@ def _extraer_bajas(ev):
     return bajas
 
 
-def actualizar_y_analizar_top10_futbol(eq_data, odds_cache=None):
+def actualizar_y_analizar_top10_futbol(eq_data):
     """
-    Descarga resultados recientes y partidos próximos (Hoy + 3 días) de las
-    Top 10 ligas de fútbol, actualiza eq_data['leagues'] y devuelve el análisis
-    completo estilo Forebet + Top 10 picks de fútbol.
+    Descarga historial reciente y partidos próximos (Hoy + 3 días) de las Top 10
+    ligas de fútbol, actualiza eq_data['leagues'] (para equipos.html) y devuelve
+    el análisis estilo Forebet + Top 10 picks de fútbol.
     """
     ahora_mst = datetime.now(MST)
     hoy_str = ahora_mst.strftime("%d/%m")
@@ -333,13 +359,11 @@ def actualizar_y_analizar_top10_futbol(eq_data, odds_cache=None):
         liga_obj = leagues.setdefault(liga, {"teams": {}, "next": []})
         teams_map = liga_obj.setdefault("teams", {})
 
-        # 1. Historial reciente (últimos 58 días)
         url_hist = f"https://site.api.espn.com/apis/site/v2/sports/{ruta}/scoreboard?dates={f_ini_hist}-{f_fin_hist}&limit=300"
         data_hist = _fetch_json(url_hist)
         seen_ids = set()
 
         if data_hist and "events" in data_hist:
-            # Reiniciar logs si tenemos datos frescos de ESPN para evitar duplicados
             logs_temp = {}
             for ev in data_hist.get("events", []):
                 eid = ev.get("id")
@@ -347,8 +371,7 @@ def actualizar_y_analizar_top10_futbol(eq_data, odds_cache=None):
                     continue
                 seen_ids.add(eid)
                 comp = (ev.get("competitions") or [{}])[0]
-                status = comp.get("status", {}).get("type", {})
-                if not status.get("completed"):
+                if not comp.get("status", {}).get("type", {}).get("completed"):
                     continue
                 comps = comp.get("competitors", [])
                 if len(comps) < 2:
@@ -378,7 +401,6 @@ def actualizar_y_analizar_top10_futbol(eq_data, odds_cache=None):
                 prev["log"] = obj["log"][:20]
                 teams_map[ab] = prev
 
-        # Calcular tabla interna (posición y puntos) para cada liga
         ranking = []
         for ab, t_info in teams_map.items():
             lg = t_info.get("log", [])
@@ -393,21 +415,18 @@ def actualizar_y_analizar_top10_futbol(eq_data, odds_cache=None):
             teams_map[ab]["pos"] = idx_r
             teams_map[ab]["pts"] = pts
 
-        # Promedio de goles de la liga
         all_gf = [g.get("f", 0) for t in teams_map.values() for g in t.get("log", [])]
-        liga_avg_gf = (sum(all_gf) / len(all_gf)) if all_gf else 1.35
-        liga_avg_gf = max(1.05, min(1.85, liga_avg_gf))
+        liga_avg_gf = max(1.05, min(1.85, (sum(all_gf) / len(all_gf)) if all_gf else 1.35))
 
-        # 2. Próximos partidos (Hoy + próximos 3 días)
         url_next = f"https://site.api.espn.com/apis/site/v2/sports/{ruta}/scoreboard?dates={f_ini_next}-{f_fin_next}&limit=100"
         data_next = _fetch_json(url_next)
+        odds_eventos = _momios_liga_propline(liga)
         next_list = []
 
         if data_next and "events" in data_next:
             for ev in data_next.get("events", []):
                 comp = (ev.get("competitions") or [{}])[0]
-                st_type = comp.get("status", {}).get("type", {})
-                if st_type.get("completed"):
+                if comp.get("status", {}).get("type", {}).get("completed"):
                     continue
                 comps = comp.get("competitors", [])
                 if len(comps) < 2:
@@ -422,7 +441,6 @@ def actualizar_y_analizar_top10_futbol(eq_data, odds_cache=None):
                 teams_map.setdefault(h_ab, {"name": h_t.get("displayName", h_ab), "log": []})
                 teams_map.setdefault(a_ab, {"name": a_t.get("displayName", a_ab), "log": []})
 
-                # Convertir fecha UTC a hora Hermosillo (MST UTC-7)
                 raw_dt = ev.get("date", "")
                 try:
                     dt_utc = datetime.fromisoformat(raw_dt.replace("Z", "+00:00"))
@@ -438,61 +456,98 @@ def actualizar_y_analizar_top10_futbol(eq_data, odds_cache=None):
                 st_h = _construir_stats_equipo(h_ab, teams_map[h_ab], liga_avg_gf)
                 st_a = _construir_stats_equipo(a_ab, teams_map[a_ab], liga_avg_gf)
 
-                # Fuerza ofensiva y defensiva ajustada por localía (estilo Forebet)
-                att_h = ((0.55 * st_h["home_gf"] + 0.45 * st_h["gf_pg"]) / liga_avg_gf)
-                def_a = ((0.55 * st_a["away_ga"] + 0.45 * st_a["ga_pg"]) / liga_avg_gf)
-                lam_h = att_h * def_a * liga_avg_gf * 1.08  # +8% ventaja local base
+                att_h = (0.55 * st_h["home_gf"] + 0.45 * st_h["gf_pg"]) / liga_avg_gf
+                def_a = (0.55 * st_a["away_ga"] + 0.45 * st_a["ga_pg"]) / liga_avg_gf
+                lam_h = att_h * def_a * liga_avg_gf * 1.08
 
-                att_a = ((0.55 * st_a["away_gf"] + 0.45 * st_a["gf_pg"]) / liga_avg_gf)
-                def_h = ((0.55 * st_h["home_ga"] + 0.45 * st_h["ga_pg"]) / liga_avg_gf)
+                att_a = (0.55 * st_a["away_gf"] + 0.45 * st_a["gf_pg"]) / liga_avg_gf
+                def_h = (0.55 * st_h["home_ga"] + 0.45 * st_h["ga_pg"]) / liga_avg_gf
                 lam_a = att_a * def_h * liga_avg_gf * 0.94
 
                 pred = simular_partido_forebet(lam_h, lam_a, n_sims=10000)
                 bajas = _extraer_bajas(ev)
                 estadio = comp.get("venue", {}).get("fullName", "")
 
-                # Buscar momios reales en odds_cache si existen
-                momios = {"1": None, "X": None, "2": None, "ov25": None, "un25": None}
-                if odds_cache:
-                    for item in odds_cache:
-                        ht_o = item.get("home_team", "").lower()
-                        at_o = item.get("away_team", "").lower()
-                        if (st_h["name"].lower()[:6] in ht_o or ht_o[:6] in st_h["name"].lower()) and (
-                            st_a["name"].lower()[:6] in at_o or at_o[:6] in st_a["name"].lower()
-                        ):
-                            for bk in item.get("bookmakers", []):
-                                for mk in bk.get("markets", []):
-                                    if mk.get("key") == "h2h":
-                                        for out in mk.get("outcomes", []):
-                                            if out["name"] == item["home_team"]:
-                                                momios["1"] = max(momios["1"] or 0, float(out["price"]))
-                                            elif out["name"] == item["away_team"]:
-                                                momios["2"] = max(momios["2"] or 0, float(out["price"]))
-                                            elif out["name"].lower() == "draw":
-                                                momios["X"] = max(momios["X"] or 0, float(out["price"]))
-                                    elif mk.get("key") == "totals":
-                                        for out in mk.get("outcomes", []):
-                                            if float(out.get("point", 0)) == 2.5:
-                                                if out["name"] == "Over":
-                                                    momios["ov25"] = max(momios["ov25"] or 0, float(out["price"]))
-                                                elif out["name"] == "Under":
-                                                    momios["un25"] = max(momios["un25"] or 0, float(out["price"]))
+                # Guardar también resumen pick para equipos.html
+                xg_h_int = round(pred["xg_home"])
+                xg_a_int = round(pred["xg_away"])
+                best_1x2 = max([(pred["p1"], st_h["name"]), (pred["px"], "Empate"), (pred["p2"], st_a["name"])])
+                next_list[-1]["pick"] = {
+                    "quien": best_1x2[1],
+                    "prob": round(best_1x2[0]),
+                    "conf": "Alta" if best_1x2[0] >= 62 else ("Media" if best_1x2[0] >= 50 else "Baja"),
+                    "total": round(pred["xg_total"], 1),
+                    "x": xg_h_int,
+                    "y": xg_a_int,
+                    "marcador_texto": f"{st_h['name']} {pred['exact_score']} {st_a['name']}",
+                    "porque": (
+                        f"Forebet 1X2: {pred['p1']}% / {pred['px']}% / {pred['p2']}% · "
+                        f"Marcador exacto: {pred['exact_score']} ({pred['exact_prob']}%) · "
+                        f"{pred['pick_ou']} ({pred['prob_ou']}%) · Ambos anotan: {pred['pick_btts']} ({pred['btts_yes']}%)."
+                    ),
+                }
 
-                # Calcular mejor apuesta del partido (1X2 o Over/Under 2.5)
+                # Buscar momios reales en Prop-Line si hay match
+                momios = {"1": None, "X": None, "2": None, "ov25": None, "un25": None, "casa": ""}
+                if odds_eventos:
+                    wh = _norm_palabras(st_h["name"])
+                    wa = _norm_palabras(st_a["name"])
+                    ev_o = next(
+                        (
+                            v for v in odds_eventos
+                            if (_norm_palabras(v.get("home_team", "")) & wh) and (_norm_palabras(v.get("away_team", "")) & wa)
+                        ),
+                        None,
+                    )
+                    if ev_o:
+                        bks = {b["key"]: b for b in ev_o.get("bookmakers", [])}
+                        for k_bk in CASAS_PREF:
+                            if k_bk not in bks:
+                                continue
+                            bk = bks[k_bk]
+                            momios["casa"] = bk.get("title", k_bk)
+                            for mk in bk.get("markets", []):
+                                if mk.get("suspended_at") or mk.get("line_type", "main") != "main":
+                                    continue
+                                if mk.get("key") == "h2h":
+                                    for out in mk.get("outcomes", []):
+                                        dec = _americano_a_decimal(out.get("price"))
+                                        if not dec:
+                                            continue
+                                        side = out.get("side")
+                                        if side == "home":
+                                            momios["1"] = dec
+                                        elif side == "away":
+                                            momios["2"] = dec
+                                        elif side == "draw":
+                                            momios["X"] = dec
+                                elif mk.get("key") == "totals":
+                                    for out in mk.get("outcomes", []):
+                                        if float(out.get("point") or 0) == 2.5:
+                                            dec = _americano_a_decimal(out.get("price"))
+                                            if not dec:
+                                                continue
+                                            if out.get("name") == "Over":
+                                                momios["ov25"] = dec
+                                            elif out.get("name") == "Under":
+                                                momios["un25"] = dec
+                            if momios["1"] or momios["ov25"]:
+                                break
+
                 candidatos = [
                     ("1X2: " + pred["pick_1x2"], pred["prob_pick"], momios.get(pred["pick_1x2"])),
                     (pred["pick_ou"], pred["prob_ou"], momios["ov25"] if pred["pick_ou"] == "OVER 2.5" else momios["un25"]),
                     ("Ambos Anotan: " + pred["pick_btts"], pred["btts_yes"] if pred["btts_yes"] >= 52 else pred["btts_no"], None),
                 ]
                 mejor_apuesta, mejor_prob, mejor_momio = max(candidatos, key=lambda c: c[1])
-                if mejor_momio and mejor_momio > 1.01:
+                es_momio_real = bool(mejor_momio and mejor_momio > 1.01)
+                if es_momio_real:
                     imp = (1.0 / mejor_momio) * 100.0
                     edge = round(mejor_prob - imp, 1)
                     b_dec = mejor_momio - 1.0
                     p_dec = mejor_prob / 100.0
-                    kelly_pct = round(max(0.0, ((b_dec * p_dec - (1 - p_dec)) / b_dec) * 0.25 * 100), 2)
+                    kelly_pct = round(min(5.0, max(0.0, ((b_dec * p_dec - (1 - p_dec)) / b_dec) * 0.25 * 100)), 2)
                 else:
-                    # Cuota justa estimada si no hay momio en línea
                     mejor_momio = round(100.0 / max(15.0, mejor_prob), 2)
                     edge = round(max(0.0, (mejor_prob - 52.0) * 0.35), 1)
                     kelly_pct = round(min(4.0, max(0.5, (mejor_prob - 50.0) * 0.12)), 2)
@@ -508,6 +563,7 @@ def actualizar_y_analizar_top10_futbol(eq_data, odds_cache=None):
                     "pred": pred,
                     "bajas": bajas,
                     "momios": momios,
+                    "es_momio_real": es_momio_real,
                     "corners_est": round(st_h["corners_pg"] + st_a["corners_pg"], 1),
                     "cards_est": round(st_h["cards_pg"] + st_a["cards_pg"], 1),
                     "mejor_apuesta": mejor_apuesta,
@@ -519,11 +575,10 @@ def actualizar_y_analizar_top10_futbol(eq_data, odds_cache=None):
 
         liga_obj["next"] = next_list
 
-    # Ordenar partidos por fecha/hora y generar Top 10 Picks de Fútbol
     partidos_forebet.sort(key=lambda x: (0 if x["es_hoy"] else 1, x["time"]))
     top10_futbol = sorted(
         partidos_forebet,
-        key=lambda x: (x["mejor_prob"] + x["edge"] * 1.5),
+        key=lambda x: (1 if x["es_momio_real"] else 0, x["mejor_prob"] + x["edge"] * 1.5),
         reverse=True,
     )[:10]
 
