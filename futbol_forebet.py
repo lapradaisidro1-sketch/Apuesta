@@ -246,7 +246,6 @@ def _construir_stats_equipo(abbr, info, liga_avg_gf):
     h_pj = h_gf = h_ga = 0
     a_pj = a_gf = a_ga = 0
     corners_list = []
-    cards_list = []
     forma = []
 
     for idx, g in enumerate(log):
@@ -353,6 +352,9 @@ def actualizar_y_analizar_top10_futbol(eq_data):
     f_fin_next = (ahora_mst + timedelta(days=3)).strftime("%Y%m%d")
 
     leagues = eq_data.setdefault("leagues", {})
+    # Evitar duplicado entre "Premier" (legacy) y "Premier League" (Top 10)
+    leagues.pop("Premier", None)
+
     partidos_forebet = []
 
     for liga, ruta, pais in TOP_10_LIGAS:
@@ -468,7 +470,6 @@ def actualizar_y_analizar_top10_futbol(eq_data):
                 bajas = _extraer_bajas(ev)
                 estadio = comp.get("venue", {}).get("fullName", "")
 
-                # Guardar también resumen pick para equipos.html
                 xg_h_int = round(pred["xg_home"])
                 xg_a_int = round(pred["xg_away"])
                 best_1x2 = max([(pred["p1"], st_h["name"]), (pred["px"], "Empate"), (pred["p2"], st_a["name"])])
@@ -487,7 +488,6 @@ def actualizar_y_analizar_top10_futbol(eq_data):
                     ),
                 }
 
-                # Buscar momios reales en Prop-Line si hay match
                 momios = {"1": None, "X": None, "2": None, "ov25": None, "un25": None, "casa": ""}
                 if odds_eventos:
                     wh = _norm_palabras(st_h["name"])
